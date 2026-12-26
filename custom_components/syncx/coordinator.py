@@ -50,6 +50,7 @@ from .const import (
 )
 
 _LOGGER = logging.getLogger(__name__)
+_HISTORY_REFRESH_SECONDS = 30 * 60
 
 _NUMBER = re.compile(r"-?\d+(?:\.\d+)?")
 _PV_STRING_NAME = re.compile(r"PV\s*([1-9]\d*)", re.IGNORECASE)
@@ -202,23 +203,21 @@ def _grid_direction(power: float | None) -> str:
     return "idle"
 
 
-def local_day_start(timezone_name: str | None) -> int:
-    """Return the Unix timestamp of midnight today at the site.
+def local_midnight(timezone_name: str | None) -> datetime:
+    """Return midnight today in the plant timezone.
 
     The trend endpoints reject an ISO date and expect the same local midnight
     epoch the web dashboard sends. The site record carries its own timezone, so
     that is preferred over the Home Assistant one.
     """
     tzinfo = UTC
-    if timezone_name:
+    if isinstance(timezone_name, str) and timezone_name:
         try:
             tzinfo = ZoneInfo(timezone_name)
         except (ZoneInfoNotFoundError, ValueError):
             tzinfo = UTC
 
-    now = datetime.now(tz=tzinfo)
-    midnight = now.replace(hour=0, minute=0, second=0, microsecond=0)
-    return int(midnight.timestamp())
+    return datetime.now(tzinfo).replace(hour=0, minute=0, second=0, microsecond=0)
 
 
 @dataclass(frozen=True, slots=True)
@@ -271,6 +270,60 @@ def _pv_strings(data: SyncXData) -> dict[int, PVString]:
     return strings
 
 
+def _pv_string_peaks(trend: dict[str, Any], midnight: datetime) -> dict[int, PVString]:
+    """Read the highest valid sample per channel on the requested local day."""
+    day_start = midnight.timestamp()
+    day_end = (midnight + timedelta(days=1)).timestamp()
+    peaks: dict[int, dict[str, float]] = {}
+    for metric, series_field, member in (
+        ("voltage", "instantiatepVVoltage", "voltage"),
+        ("current", "instantiatepVCurrent", "current"),
+        ("power", "instantiatepVPower", "power_kw"),
+    ):
+        channels = trend.get(metric)
+        if not isinstance(channels, list):
+            continue
+        for number, channel in enumerate(channels, start=1):
+            samples = channel.get(series_field) if isinstance(channel, dict) else None
+            if not isinstance(samples, list):
+                continue
+            values = []
+            for sample in samples:
+                if not isinstance(sample, dict):
+                    continue
+                timestamp = to_float(sample.get("time"))
+                value = to_float(sample.get(metric))
+                if (
+                    timestamp is not None
+                    and day_start <= timestamp < day_end
+                    and value is not None
+                    and value >= 0
+                ):
+                    values.append(value)
+            if values:
+                peaks.setdefault(number, {})[member] = max(values)
+
+    # Unused slots return a full day of zero-filled series.
+    return {
+        number: PVString(
+            values.get("voltage"), values.get("current"), values.get("power_kw")
+        )
+        for number, values in peaks.items()
+        if any(values.values())
+    }
+
+
+@dataclass(frozen=True, slots=True)
+class ThinkPowerHistory:
+    """Calendar totals and PV peaks from the supplementary endpoints."""
+
+    generation_yesterday: float | None = None
+    generation_this_month: float | None = None
+    generation_this_year: float | None = None
+    connected_pv_strings: int | None = None
+    pv_peaks: dict[int, PVString] = field(default_factory=dict)
+
+
 @dataclass
 class SyncXData:
     """Everything one poll produced, normalised for the entity layer."""
@@ -286,6 +339,7 @@ class SyncXData:
     alerts: list[dict[str, Any]] = field(default_factory=list)
     flows: dict[str, bool] = field(default_factory=dict)
     pv_strings: dict[int, PVString] = field(default_factory=dict)
+    thinkpower_history: ThinkPowerHistory = field(default_factory=ThinkPowerHistory)
     load_power: float | None = None
     battery_power: float | None = None
     battery_power_source: str = "inverter"
@@ -363,6 +417,9 @@ class SyncXCoordinator(DataUpdateCoordinator[SyncXData]):
         self.plant_id: str = entry.data[CONF_PLANT_ID]
         self._poll_count = 0
         self._details: dict[str, dict[str, Any]] = {}
+        self._thinkpower_history = ThinkPowerHistory()
+        self._history_day: datetime | None = None
+        self._history_refresh_after = 0.0
         self._estimator: SocEstimator | None = None
         self._soc_enabled = True
         self._efficiency = DEFAULT_INVERTER_EFFICIENCY
@@ -504,6 +561,67 @@ class SyncXCoordinator(DataUpdateCoordinator[SyncXData]):
             _LOGGER.debug("Skipping %s this cycle: %s", label, err)
             return None
 
+    async def _async_get_thinkpower_history(
+        self, midnight: datetime
+    ) -> ThinkPowerHistory:
+        """Refresh optional history more slowly than live telemetry."""
+        same_day = midnight == self._history_day
+        if same_day and time.monotonic() < self._history_refresh_after:
+            return self._thinkpower_history
+
+        previous = self._thinkpower_history if same_day else ThinkPowerHistory()
+        yesterday = previous.generation_yesterday
+        if yesterday is None:
+            trend = await self._optional(
+                self.client.async_get_generation_trend(
+                    self.plant_id, int((midnight - timedelta(days=1)).timestamp())
+                ),
+                "yesterday's generation",
+            )
+            yesterday = to_float((trend or {}).get("generation"))
+
+        async def generation_total(
+            start: datetime, cached: float | None
+        ) -> float | None:
+            trend = await self._optional(
+                self.client.async_get_generation_range(
+                    self.plant_id, int(start.timestamp()), int(midnight.timestamp())
+                ),
+                "calendar generation totals",
+            )
+            total = to_float((trend or {}).get("dateRangeSumGenerations"))
+            return cached if total is None else total
+
+        this_month = midnight.replace(day=1)
+        this_year = this_month.replace(month=1)
+        month_total = await generation_total(this_month, previous.generation_this_month)
+        year_total = (
+            month_total
+            if this_month == this_year
+            else await generation_total(this_year, previous.generation_this_year)
+        )
+        pv_trend = await self._optional(
+            self.client.async_get_pv_string_trend(
+                self.plant_id, int(midnight.timestamp())
+            ),
+            "PV string history",
+        )
+        connected_pv_strings = (pv_trend or {}).get("connectedStringCount")
+        self._thinkpower_history = ThinkPowerHistory(
+            connected_pv_strings=(
+                connected_pv_strings
+                if type(connected_pv_strings) is int and connected_pv_strings >= 0
+                else previous.connected_pv_strings
+            ),
+            generation_yesterday=yesterday,
+            generation_this_month=month_total,
+            generation_this_year=year_total,
+            pv_peaks=_pv_string_peaks(pv_trend or {}, midnight) or previous.pv_peaks,
+        )
+        self._history_day = midnight
+        self._history_refresh_after = time.monotonic() + _HISTORY_REFRESH_SECONDS
+        return self._thinkpower_history
+
     async def _async_update_data(self) -> SyncXData:
         """Fetch one round of data for the configured plant."""
         try:
@@ -532,10 +650,10 @@ class SyncXCoordinator(DataUpdateCoordinator[SyncXData]):
                     "solar": await self.client.async_get_solar(self.plant_id),
                     "logger": await self.client.async_get_data_logger(self.plant_id),
                 }
-            day_start = local_day_start(self._details.get("plant", {}).get("timeZone"))
+            midnight = local_midnight(self._details.get("plant", {}).get("timeZone"))
+            day_start = int(midnight.timestamp())
 
-            # These three are supplementary. A failure in any of them should
-            # leave the core readings intact rather than failing the poll.
+            # A missing trend or alert should leave the live readings usable.
             generation = await self._optional(
                 self.client.async_get_generation_trend(self.plant_id, day_start),
                 "generation trend",
@@ -548,6 +666,10 @@ class SyncXCoordinator(DataUpdateCoordinator[SyncXData]):
                     "consumption trend",
                 )
             )
+            if data.is_thinkpower_grid_tie:
+                data.thinkpower_history = await self._async_get_thinkpower_history(
+                    midnight
+                )
             alerts = await self._optional(
                 self.client.async_get_alerts(self.plant_id), "alerts"
             )

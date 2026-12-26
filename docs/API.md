@@ -67,6 +67,8 @@ descriptive message such as `No Data Found`.
 | `GET {product}plants/getSolarInfo/{plantId}` | Array configuration |
 | `GET {product}plants/getDataLogger/{plantId}` | Logger serial and firmware |
 | `GET {product}plants/{plantId}/power-generations?date=<epoch>` | Day series plus peak and average |
+| `GET {product}plants/{plantId}/power-generations?start_date=<epoch>&end_date=<epoch>` | Inclusive daily range and its `dateRangeSumGenerations`; used for ThinkPower month and year totals |
+| `GET {product}plants/{plantId}/stringDetailsTrends?date=<epoch>` | ThinkPower per-input voltage, current and power history; unused input slots can contain zeros |
 | `GET {product}plants/{plantId}/home-consumption?date=<epoch>` | Day series plus peak and average |
 | `GET {user}users/system-alert-plant?plantId=&userId=` | Recent alerts, newest first |
 
@@ -149,7 +151,6 @@ longer shows the prompt.
 | --- | --- |
 | `plants/{id}/getDetailedInfo` | Answers 500 on a residential plant |
 | `plants/{id}/stringDetails` | Returns an empty `strings` array for a PCU hybrid |
-| `plants/{id}/stringDetailsTrends` | Answers 204 |
 | `largePlants/*` | Commercial sites only, `No Data Found` on residential |
 | `plants/{id}/downloadReportV1` | Produces a spreadsheet, not a reading |
 | `util/getFAQ`, `util/getExplore`, `util/getVideoGuide` | Marketing content |

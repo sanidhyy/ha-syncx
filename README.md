@@ -66,11 +66,20 @@ power per PV string. The integration uses those measurements and adds the
 reported inputs as separate entities. The existing Solar voltage and Solar
 current sensors show the single PV string when there is only one.
 
-The T130's inverter telemetry does not measure whole-home load or the net flow
-at the utility meter. ConnectX's placeholder zeros are shown as unknown for
-those readings. Use a bidirectional meter for grid import/export and billing.
-Battery entities and battery options are omitted for this inverter type.
-Hybrid inverter calculations and options are retained.
+ConnectX history adds generation for yesterday, this month and this year, plus
+the daily peak voltage, current and power for each PV string with production
+samples. It also reports the best generation day, specific yield (kWh/kWp),
+connected string count, installed PV capacity and rated inverter power.
+Calendar totals follow the
+plant timezone and may differ from the lifetime inverter counter because they
+use the days recorded by ConnectX. Home Assistant records live PV readings from
+installation onward. The historical samples supply the peak sensors.
+
+ThinkPower creates entities for the telemetry its inverter supplies. Battery,
+household load, grid import/export, and missing AC output entities from earlier
+versions are disabled in the registry, which preserves their IDs and history.
+Use Lifetime generation and Solar power for solar in the Energy dashboard.
+Grid and home consumption require a separate meter at the utility connection.
 
 ## Entities
 

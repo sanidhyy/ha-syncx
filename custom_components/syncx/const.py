@@ -7,8 +7,10 @@ from typing import Final
 
 DOMAIN: Final = "syncx"
 
-BATTERY_ENTITY_KEYS: Final = frozenset(
+# ThinkPower supplies PV and mains voltage, without a battery or utility meter.
+THINKPOWER_UNSUPPORTED_ENTITY_KEYS: Final = frozenset(
     {
+        "average_load_power_today",
         "backup_time_remaining",
         "battery_charged_energy",
         "battery_charging",
@@ -21,6 +23,28 @@ BATTERY_ENTITY_KEYS: Final = frozenset(
         "battery_power",
         "battery_voltage",
         "charging_time_remaining",
+        "consumption_lifetime",
+        "consumption_today",
+        "energy_flow",
+        "exporting_to_grid",
+        "grid_apparent_power",
+        "grid_current",
+        "grid_direction",
+        "grid_exported_energy",
+        "grid_imported_energy",
+        "grid_power",
+        "home_consumed_energy",
+        "importing_from_grid",
+        "inverter_frequency",
+        "load_percentage",
+        "load_power",
+        "operating_mode",
+        "output_apparent_power",
+        "output_current",
+        "output_voltage",
+        "peak_load_power_today",
+        "solar_contributing",
+        "solar_share_of_consumption",
     }
 )
 

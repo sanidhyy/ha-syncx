@@ -9,18 +9,26 @@ from homeassistant.const import CONF_EMAIL, CONF_PASSWORD
 from homeassistant.core import HomeAssistant
 
 from . import SyncXConfigEntry
-from .const import CONF_USER_ID
+from .const import CONF_PLANT_ID, CONF_PLANT_NAME, CONF_USER_ID
 
 TO_REDACT = {
     CONF_EMAIL,
     CONF_PASSWORD,
     CONF_USER_ID,
+    CONF_PLANT_ID,
+    CONF_PLANT_NAME,
+    "plantId",
+    "plantName",
+    "address",
     "lat",
+    "latitude",
     "lon",
+    "longitude",
     "location",
     "pinCode",
     "ssId",
     "serialNo",
+    "serialNumber",
     "deviceId",
 }
 

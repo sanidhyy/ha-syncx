@@ -7,6 +7,23 @@ from typing import Final
 
 DOMAIN: Final = "syncx"
 
+BATTERY_ENTITY_KEYS: Final = frozenset(
+    {
+        "backup_time_remaining",
+        "battery_charged_energy",
+        "battery_charging",
+        "battery_charging_current",
+        "battery_discharged_energy",
+        "battery_discharging",
+        "battery_discharging_current",
+        "battery_level_estimated",
+        "battery_level_reported",
+        "battery_power",
+        "battery_voltage",
+        "charging_time_remaining",
+    }
+)
+
 USER_BASE_URL: Final = "https://lumconnectprodusermanagement.azurewebsites.net/v1/"
 PRODUCT_BASE_URL: Final = (
     "https://lumconnectprodproductmanagement.azurewebsites.net/v1/"

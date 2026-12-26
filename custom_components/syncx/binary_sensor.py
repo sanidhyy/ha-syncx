@@ -16,6 +16,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from . import SyncXConfigEntry
 from .const import (
+    BATTERY_ENTITY_KEYS,
     FLOW_BATTERY_TO_CENTER,
     FLOW_CENTER_TO_BATTERY,
     FLOW_SOLAR_TO_CENTER,
@@ -31,6 +32,31 @@ class SyncXBinarySensorDescription(BinarySensorEntityDescription):
     value_fn: Callable[[SyncXData], bool | None]
 
 
+def _grid_available(data: SyncXData) -> bool | None:
+    """Report AC presence using the model's grid telemetry."""
+    if data.is_thinkpower_grid_tie:
+        voltage = data.grid_voltage
+        return None if voltage is None else voltage > 0
+    state = data.stat("grid_state")
+    return None if state is None else str(state) == "1"
+
+
+def _solar_producing(data: SyncXData) -> bool | None:
+    """Use measured solar output when the inverter has no solar-state flag."""
+    if data.is_thinkpower_grid_tie:
+        power = data.solar_power_kw
+        return None if power is None else power > 0
+    state = data.stat("solar_state")
+    return None if state is None else str(state) == "1"
+
+
+def _grid_flow(data: SyncXData, direction: str) -> bool | None:
+    """Report the measured direction, if this inverter can determine it."""
+    if data.is_thinkpower_grid_tie and data.grid_direction == "unknown":
+        return None
+    return data.grid_direction == direction
+
+
 BINARY_SENSORS: tuple[SyncXBinarySensorDescription, ...] = (
     SyncXBinarySensorDescription(
         key="online",
@@ -43,19 +69,13 @@ BINARY_SENSORS: tuple[SyncXBinarySensorDescription, ...] = (
         key="grid_available",
         translation_key="grid_available",
         device_class=BinarySensorDeviceClass.POWER,
-        # The dashboard paints the grid tile green on 1 and red on 0, so a 1
-        # means mains power is present.
-        value_fn=lambda d: (
-            None if d.stat("grid_state") is None else str(d.stat("grid_state")) == "1"
-        ),
+        value_fn=_grid_available,
     ),
     SyncXBinarySensorDescription(
         key="solar_producing",
         translation_key="solar_producing",
         device_class=BinarySensorDeviceClass.POWER,
-        value_fn=lambda d: (
-            None if d.stat("solar_state") is None else str(d.stat("solar_state")) == "1"
-        ),
+        value_fn=_solar_producing,
     ),
     SyncXBinarySensorDescription(
         key="battery_charging",
@@ -73,12 +93,12 @@ BINARY_SENSORS: tuple[SyncXBinarySensorDescription, ...] = (
         translation_key="exporting_to_grid",
         # Resolved direction rather than the raw flow code, so this stays right
         # on the samples the vendor's own lookup table has no entry for.
-        value_fn=lambda d: d.grid_direction == "export",
+        value_fn=lambda d: _grid_flow(d, "export"),
     ),
     SyncXBinarySensorDescription(
         key="importing_from_grid",
         translation_key="importing_from_grid",
-        value_fn=lambda d: d.grid_direction == "import",
+        value_fn=lambda d: _grid_flow(d, "import"),
     ),
     SyncXBinarySensorDescription(
         key="solar_contributing",
@@ -96,7 +116,10 @@ async def async_setup_entry(
     """Set up the binary sensor platform."""
     coordinator = entry.runtime_data
     async_add_entities(
-        SyncXBinarySensor(coordinator, description) for description in BINARY_SENSORS
+        SyncXBinarySensor(coordinator, description)
+        for description in BINARY_SENSORS
+        if not coordinator.data.is_thinkpower_grid_tie
+        or description.key not in BATTERY_ENTITY_KEYS
     )
 
 

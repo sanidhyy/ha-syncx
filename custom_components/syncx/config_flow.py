@@ -209,13 +209,39 @@ class SyncXConfigFlow(ConfigFlow, domain=DOMAIN):
         return SyncXOptionsFlow()
 
 
+def _scan_interval_field(options: dict[str, Any]) -> dict:
+    """Build the polling interval field used for both plant types."""
+    return {
+        vol.Required(
+            CONF_SCAN_INTERVAL,
+            default=options.get(CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL_MINUTES),
+        ): NumberSelector(
+            NumberSelectorConfig(
+                min=MIN_SCAN_INTERVAL_MINUTES,
+                max=MAX_SCAN_INTERVAL_MINUTES,
+                step=0.5,
+                mode=NumberSelectorMode.BOX,
+                unit_of_measurement="min",
+            )
+        )
+    }
+
+
 class SyncXOptionsFlow(OptionsFlow):
-    """Tune the battery state-of-charge estimation."""
+    """Configure polling and supported measurements."""
 
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """Show and validate the estimator settings."""
+        """Select the options supported by the inverter."""
+        coordinator = getattr(self.config_entry, "runtime_data", None)
+        if (
+            coordinator is not None
+            and coordinator.data is not None
+            and coordinator.data.is_thinkpower_grid_tie
+        ):
+            return await self.async_step_grid_tie(user_input)
+
         errors: dict[str, str] = {}
         options = self.config_entry.options
 
@@ -256,20 +282,7 @@ class SyncXOptionsFlow(OptionsFlow):
                         min=0.8, max=1.0, step=0.01, mode=NumberSelectorMode.BOX
                     )
                 ),
-                vol.Required(
-                    CONF_SCAN_INTERVAL,
-                    default=current.get(
-                        CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL_MINUTES
-                    ),
-                ): NumberSelector(
-                    NumberSelectorConfig(
-                        min=MIN_SCAN_INTERVAL_MINUTES,
-                        max=MAX_SCAN_INTERVAL_MINUTES,
-                        step=0.5,
-                        mode=NumberSelectorMode.BOX,
-                        unit_of_measurement="min",
-                    )
-                ),
+                **_scan_interval_field(current),
                 vol.Optional(
                     CONF_BATTERY_POWER_ENTITY,
                     description={
@@ -328,3 +341,17 @@ class SyncXOptionsFlow(OptionsFlow):
         )
 
         return self.async_show_form(step_id="init", data_schema=schema, errors=errors)
+
+    async def async_step_grid_tie(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Configure the polling interval for a ThinkPower inverter."""
+        options = self.config_entry.options
+        if user_input is not None:
+            return self.async_create_entry(
+                data=options
+                | {CONF_SCAN_INTERVAL: float(user_input[CONF_SCAN_INTERVAL])}
+            )
+        return self.async_show_form(
+            step_id="grid_tie", data_schema=vol.Schema(_scan_interval_field(options))
+        )

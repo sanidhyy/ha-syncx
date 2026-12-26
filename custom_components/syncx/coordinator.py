@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import math
 import re
 import time
 from collections import deque
@@ -51,6 +52,7 @@ from .const import (
 _LOGGER = logging.getLogger(__name__)
 
 _NUMBER = re.compile(r"-?\d+(?:\.\d+)?")
+_PV_STRING_NAME = re.compile(r"PV\s*([1-9]\d*)", re.IGNORECASE)
 
 
 def to_float(value: Any) -> float | None:
@@ -63,7 +65,7 @@ def to_float(value: Any) -> float | None:
     if value is None or isinstance(value, bool):
         return None
     if isinstance(value, (int, float)):
-        return float(value)
+        return float(value) if math.isfinite(value) else None
     if not isinstance(value, str):
         return None
 
@@ -74,10 +76,8 @@ def to_float(value: Any) -> float | None:
     match = _NUMBER.search(text)
     if not match:
         return None
-    try:
-        return float(match.group())
-    except ValueError:
-        return None
+    number = float(match.group())
+    return number if math.isfinite(number) else None
 
 
 def to_int(value: Any) -> int | None:
@@ -221,6 +221,56 @@ def local_day_start(timezone_name: str | None) -> int:
     return int(midnight.timestamp())
 
 
+@dataclass(frozen=True, slots=True)
+class PVString:
+    """Measurements for one PV input."""
+
+    voltage: float | None
+    current: float | None
+    power_kw: float | None
+
+
+def _pv_strings(data: SyncXData) -> dict[int, PVString]:
+    """Read the named PV inputs, falling back to active numbered channels."""
+    details = data.stat("stringDetailsStats")
+    if not isinstance(details, dict):
+        details = {}
+
+    names = details.get("pvNames")
+    named_inputs: dict[int, int] = {}
+    if isinstance(names, list):
+        for index, name in enumerate(names):
+            match = (
+                _PV_STRING_NAME.fullmatch(name.strip())
+                if isinstance(name, str)
+                else None
+            )
+            if match:
+                named_inputs[int(match[1])] = index
+
+    def reading(array: str, field: str, number: int, index: int | None) -> float | None:
+        values = details.get(array)
+        if index is not None and isinstance(values, list) and index < len(values):
+            value = to_float(values[index])
+            if value is not None:
+                return value
+        return to_float(data.stat(f"{field}{number}"))
+
+    strings = {}
+    for number in named_inputs or range(1, 4):
+        index = named_inputs.get(number)
+        string = PVString(
+            voltage=reading("pvVoltages", "pvVoltage", number, index),
+            current=reading("pvCurrents", "pvCurrent", number, index),
+            power_kw=reading("pvPowers", "pvPower", number, index),
+        )
+        # The flattened fields include zero-filled slots for unused inputs.
+        if index is not None or any((string.voltage, string.current, string.power_kw)):
+            strings[number] = string
+
+    return strings
+
+
 @dataclass
 class SyncXData:
     """Everything one poll produced, normalised for the entity layer."""
@@ -235,6 +285,7 @@ class SyncXData:
     consumption_trend: dict[str, Any] = field(default_factory=dict)
     alerts: list[dict[str, Any]] = field(default_factory=list)
     flows: dict[str, bool] = field(default_factory=dict)
+    pv_strings: dict[int, PVString] = field(default_factory=dict)
     load_power: float | None = None
     battery_power: float | None = None
     battery_power_source: str = "inverter"
@@ -257,6 +308,36 @@ class SyncXData:
     def top(self, key: str) -> Any:
         """Return a value from the top level of the stats payload."""
         return self.stats.get(key)
+
+    @property
+    def is_thinkpower_grid_tie(self) -> bool:
+        """Identify the batteryless ThinkPower telemetry format."""
+        inverter_type = self.top("inverterType")
+        return (
+            isinstance(inverter_type, str)
+            and inverter_type.strip().casefold() == "thinkpower"
+        )
+
+    @property
+    def grid_voltage(self) -> float | None:
+        """Return grid voltage using the field for this inverter."""
+        if self.is_thinkpower_grid_tie:
+            return to_float(self.stat("phase_a_voltage")) if self.online else None
+        return to_float(self.stat("input_voltage"))
+
+    @property
+    def solar_power_kw(self) -> float | None:
+        """Return solar power from a usable sample."""
+        if self.is_thinkpower_grid_tie and not self.online:
+            return None
+        return to_float(self.stat("solar_power"))
+
+    @property
+    def single_pv_string(self) -> PVString | None:
+        """Return the only active or advertised input for the legacy sensors."""
+        if self.online and len(self.pv_strings) == 1:
+            return next(iter(self.pv_strings.values()))
+        return None
 
 
 class SyncXCoordinator(DataUpdateCoordinator[SyncXData]):
@@ -289,7 +370,7 @@ class SyncXCoordinator(DataUpdateCoordinator[SyncXData]):
         self._battery_entity: str | None = None
         self._battery_history: deque[tuple[datetime, float]] = deque(maxlen=4000)
         self._unsub_battery: CALLBACK_TYPE | None = None
-        self._configure_estimator()
+        self.config_entry.async_on_unload(self._stop_watching_battery)
 
     def _configure_estimator(self) -> None:
         """Build the state-of-charge estimator from the entry options."""
@@ -332,8 +413,15 @@ class SyncXCoordinator(DataUpdateCoordinator[SyncXData]):
     async def async_options_updated(self) -> None:
         """Apply new settings after the options flow saved them."""
         self.update_interval = _scan_interval(self.config_entry)
-        self._configure_estimator()
+        if not self.data.is_thinkpower_grid_tie:
+            self._configure_estimator()
         await self.async_request_refresh()
+
+    def _stop_watching_battery(self) -> None:
+        """Cancel the current external battery subscription."""
+        if self._unsub_battery is not None:
+            self._unsub_battery()
+            self._unsub_battery = None
 
     def _watch_battery_entity(self) -> None:
         """Record every reading of the external battery sensor as it arrives.
@@ -342,9 +430,7 @@ class SyncXCoordinator(DataUpdateCoordinator[SyncXData]):
         every few minutes, so its readings are buffered and matched against the
         inverter's own timestamp later rather than being read at poll time.
         """
-        if self._unsub_battery is not None:
-            self._unsub_battery()
-            self._unsub_battery = None
+        self._stop_watching_battery()
 
         if not self._battery_entity:
             return
@@ -365,7 +451,6 @@ class SyncXCoordinator(DataUpdateCoordinator[SyncXData]):
         self._unsub_battery = async_track_state_change_event(
             self.hass, [self._battery_entity], _record
         )
-        self.config_entry.async_on_unload(self._unsub_battery)
 
     def _aligned_battery_watts(self, reading_time: datetime | None) -> float | None:
         """Return the buffered battery reading closest to the given moment."""
@@ -423,13 +508,26 @@ class SyncXCoordinator(DataUpdateCoordinator[SyncXData]):
         """Fetch one round of data for the configured plant."""
         try:
             stats = await self.client.async_get_stats(self.plant_id)
+            if not stats:
+                raise UpdateFailed("ConnectX returned no plant statistics")
+
+            # A partial refresh must not switch the plant to hybrid decoding.
+            if not stats.get("inverterType") and self.data is not None:
+                stats = stats | {"inverterType": self.data.top("inverterType")}
+            data = SyncXData(stats=stats.copy())
+            if self._poll_count == 0 and not data.is_thinkpower_grid_tie:
+                self._configure_estimator()
 
             # Site, battery bank and hardware records change rarely, so they are
             # only re-read every so often rather than on every five minute poll.
             if self._poll_count % DETAIL_REFRESH_EVERY == 0 or not self._details:
                 self._details = {
                     "plant": await self.client.async_get_plant(self.plant_id),
-                    "battery": await self.client.async_get_battery(self.plant_id),
+                    "battery": (
+                        {}
+                        if data.is_thinkpower_grid_tie
+                        else await self.client.async_get_battery(self.plant_id)
+                    ),
                     "inverter": await self.client.async_get_inverter(self.plant_id),
                     "solar": await self.client.async_get_solar(self.plant_id),
                     "logger": await self.client.async_get_data_logger(self.plant_id),
@@ -442,9 +540,13 @@ class SyncXCoordinator(DataUpdateCoordinator[SyncXData]):
                 self.client.async_get_generation_trend(self.plant_id, day_start),
                 "generation trend",
             )
-            consumption = await self._optional(
-                self.client.async_get_consumption_trend(self.plant_id, day_start),
-                "consumption trend",
+            consumption = (
+                None
+                if data.is_thinkpower_grid_tie
+                else await self._optional(
+                    self.client.async_get_consumption_trend(self.plant_id, day_start),
+                    "consumption trend",
+                )
             )
             alerts = await self._optional(
                 self.client.async_get_alerts(self.plant_id), "alerts"
@@ -458,17 +560,14 @@ class SyncXCoordinator(DataUpdateCoordinator[SyncXData]):
 
         self._poll_count += 1
 
-        data = SyncXData(
-            stats=stats,
-            plant=self._details.get("plant", {}),
-            battery=self._details.get("battery", {}),
-            inverter=self._details.get("inverter", {}),
-            solar=self._details.get("solar", {}),
-            logger=self._details.get("logger", {}),
-            generation_trend=generation or {},
-            consumption_trend=consumption or {},
-            alerts=alerts or [],
-        )
+        data.plant = self._details.get("plant", {})
+        data.battery = self._details.get("battery", {})
+        data.inverter = self._details.get("inverter", {})
+        data.solar = self._details.get("solar", {})
+        data.logger = self._details.get("logger", {})
+        data.generation_trend = generation or {}
+        data.consumption_trend = consumption or {}
+        data.alerts = alerts or []
 
         inner = data.inner
 
@@ -477,12 +576,15 @@ class SyncXCoordinator(DataUpdateCoordinator[SyncXData]):
             data.last_updated = datetime.fromtimestamp(timestamp, tz=UTC)
             data.online = (datetime.now(tz=UTC) - data.last_updated) < STALE_AFTER
 
-        # The battery term is resolved after last_updated is known, because the
-        # external reading is matched against that timestamp.
-        data.battery_power = self._battery_watts(data)
-
         active = ANIMATION_FLOW_MAP.get(str(stats.get("animationFlow") or ""), ())
         data.flows = {flow: flow in active for flow in ALL_FLOWS}
+        if data.is_thinkpower_grid_tie:
+            data.pv_strings = _pv_strings(data)
+            # The inverter's AC output does not measure the flow at the meter.
+            return data
+
+        # Match the external battery reading against the inverter timestamp.
+        data.battery_power = self._battery_watts(data)
         data.load_power = _load_power_watts(data, self._power_factor)
         data.grid_power = _grid_power_watts(data, self._efficiency)
         data.grid_direction = _grid_direction(data.grid_power)

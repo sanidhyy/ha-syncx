@@ -59,6 +59,19 @@ other cloud integration keeps them. When the stored password stops working, the
 integration raises a repair notification and reopens the login form rather than
 retrying in a loop.
 
+## ThinkPower grid-tie inverters
+
+The NXI T130 reports AC voltage, solar generation, and voltage, current, and
+power per PV string. The integration uses those measurements and adds the
+reported inputs as separate entities. The existing Solar voltage and Solar
+current sensors show the single PV string when there is only one.
+
+The T130's inverter telemetry does not measure whole-home load or the net flow
+at the utility meter. ConnectX's placeholder zeros are shown as unknown for
+those readings. Use a bidirectional meter for grid import/export and billing.
+Battery entities and battery options are omitted for this inverter type.
+Hybrid inverter calculations and options are retained.
+
 ## Entities
 
 ### Solar

@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import time
+from datetime import datetime, timedelta
+from unittest.mock import call, patch
+from zoneinfo import ZoneInfo
 
 import pytest
 from homeassistant.const import STATE_UNKNOWN
@@ -10,6 +13,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers import entity_registry as er
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
+from custom_components.syncx.api import SyncXConnectionError
 from custom_components.syncx.const import CONF_SCAN_INTERVAL, DOMAIN
 
 from .test_init import ENTRY_DATA, setup_entry
@@ -73,37 +77,44 @@ async def test_thinkpower_reports_measured_solar_and_grid_data(
         "pv_string_1_voltage": "243.2",
         "pv_string_1_current": "3.1",
         "pv_string_1_power": "750.0",
-        "grid_current": STATE_UNKNOWN,
-        "grid_power": STATE_UNKNOWN,
-        "grid_imported_energy": STATE_UNKNOWN,
-        "grid_exported_energy": STATE_UNKNOWN,
-        "load_power": STATE_UNKNOWN,
-        "home_consumed_energy": STATE_UNKNOWN,
-        "consumption_today": STATE_UNKNOWN,
-        "lifetime_consumption": STATE_UNKNOWN,
     }.items():
         assert hass.states.get(f"sensor.test_plant_{name}").state == value
 
     for name, value in {
         "grid_available": "on",
         "solar_producing": "on",
-        "importing_from_grid": STATE_UNKNOWN,
-        "exporting_to_grid": STATE_UNKNOWN,
     }.items():
         assert hass.states.get(f"binary_sensor.test_plant_{name}").state == value
 
     assert hass.states.get("sensor.test_plant_pv_string_2_voltage") is None
-    assert hass.states.get("sensor.test_plant_battery_voltage") is None
-    assert hass.states.get("sensor.test_plant_battery_charged_energy") is None
-    assert hass.states.get("binary_sensor.test_plant_battery_charging") is None
+    for key in (
+        "battery_voltage",
+        "battery_charged_energy",
+        "grid_current",
+        "grid_power",
+        "grid_imported_energy",
+        "grid_exported_energy",
+        "load_power",
+        "home_consumed_energy",
+        "consumption_today",
+        "lifetime_consumption",
+        "output_voltage",
+        "output_current",
+        "grid_direction",
+        "operating_mode",
+        "energy_flow",
+    ):
+        assert hass.states.get(f"sensor.test_plant_{key}") is None
+    for key in ("battery_charging", "importing_from_grid", "exporting_to_grid"):
+        assert hass.states.get(f"binary_sensor.test_plant_{key}") is None
     mock_client.return_value.async_get_battery.assert_not_awaited()
     mock_client.return_value.async_get_consumption_trend.assert_not_awaited()
 
 
-async def test_thinkpower_disables_existing_battery_entities(
+async def test_thinkpower_disables_existing_unsupported_entities(
     hass: HomeAssistant, thinkpower_stats
 ) -> None:
-    """An upgraded plant keeps its entity IDs but drops battery states."""
+    """An upgraded plant keeps IDs for unsupported battery and meter entities."""
     entry = MockConfigEntry(domain=DOMAIN, data=ENTRY_DATA, unique_id="plant-1")
     entry.add_to_hass(hass)
     registry = er.async_get(hass)
@@ -113,6 +124,13 @@ async def test_thinkpower_disables_existing_battery_entities(
         "plant-1_battery_voltage",
         config_entry=entry,
         suggested_object_id="test_plant_battery_voltage",
+    )
+    old_meter = registry.async_get_or_create(
+        "sensor",
+        DOMAIN,
+        "plant-1_grid_imported_energy",
+        config_entry=entry,
+        suggested_object_id="test_plant_grid_imported_energy",
     )
     user_disabled = registry.async_get_or_create(
         "binary_sensor",
@@ -133,6 +151,11 @@ async def test_thinkpower_disables_existing_battery_entities(
         registry.async_get(user_disabled.entity_id).disabled_by
         is er.RegistryEntryDisabler.USER
     )
+    assert (
+        registry.async_get(old_meter.entity_id).disabled_by
+        is er.RegistryEntryDisabler.INTEGRATION
+    )
+    assert hass.states.get(old_meter.entity_id) is None
     assert hass.states.get(old_battery.entity_id) is None
 
 
@@ -182,3 +205,117 @@ async def test_thinkpower_options_only_expose_polling(
     )
     await hass.async_block_till_done()
     assert result["data"][CONF_SCAN_INTERVAL] == 3
+
+
+async def test_thinkpower_reports_calendar_generation_and_pv_peaks(
+    hass: HomeAssistant, mock_client, thinkpower_stats
+) -> None:
+    """Use history for verified totals and peaks without adding an unused channel."""
+    site_midnight = datetime(2026, 12, 26, tzinfo=ZoneInfo("Asia/Kolkata"))
+    start = int(site_midnight.timestamp())
+    client = mock_client.return_value
+    client.async_get_plant.return_value = {"timeZone": "Asia/Kolkata"}
+    client.async_get_generation_trend.side_effect = [
+        {"generation": "5.40"},
+        {"generation": "5.50"},
+    ]
+    client.async_get_generation_range.side_effect = [
+        {"dateRangeSumGenerations": 187.7},
+        {"dateRangeSumGenerations": 1455.8},
+    ]
+    thinkpower_stats.update(
+        peakDailyGeneration=19.4,
+        peakDailyGenerationDate=int(site_midnight.replace(day=19).timestamp()),
+        kwh_kwp=1.8,
+        solarPVInstalled="3 kW",
+        inverterRating=3,
+    )
+    client.async_get_pv_string_trend.return_value = {
+        metric: [
+            {
+                field: [
+                    {"time": start - 300, metric: "9999"},
+                    {"time": start + 300, metric: value},
+                    {"time": start + 600, metric: "garbled"},
+                ]
+            },
+            {field: [{"time": start + 300, metric: "0"}]},
+        ]
+        for metric, field, value in (
+            ("voltage", "instantiatepVVoltage", "252.9"),
+            ("current", "instantiatepVCurrent", "6.1"),
+            ("power", "instantiatepVPower", "1.45"),
+        )
+    }
+    client.async_get_pv_string_trend.return_value["connectedStringCount"] = 1
+    with patch(
+        "custom_components.syncx.coordinator.local_midnight", return_value=site_midnight
+    ):
+        await setup_entry(hass)
+
+    for key, value in {
+        "generation_yesterday": "5.5",
+        "generation_this_month": "187.7",
+        "generation_this_year": "1455.8",
+        "best_daily_generation": "19.4",
+        "specific_yield_today": "1.8",
+        "connected_pv_strings": "1",
+        "installed_pv_capacity": "3.0",
+        "rated_inverter_power": "3.0",
+        "pv_string_1_peak_voltage_today": "252.9",
+        "pv_string_1_peak_current_today": "6.1",
+        "pv_string_1_peak_power_today": "1450.0",
+    }.items():
+        state = hass.states.get(f"sensor.test_plant_{key}")
+        assert state is not None, key
+        assert state.state == value, key
+
+    assert (
+        hass.states.get("sensor.test_plant_best_daily_generation").attributes["date"]
+        == "2026-12-19"
+    )
+    assert hass.states.get("sensor.test_plant_pv_string_2_peak_power_today") is None
+    client.async_get_generation_range.assert_has_awaits(
+        [
+            call("plant-1", int(site_midnight.replace(day=1).timestamp()), start),
+            call(
+                "plant-1", int(site_midnight.replace(month=1, day=1).timestamp()), start
+            ),
+        ]
+    )
+    client.async_get_pv_string_trend.assert_awaited_once_with("plant-1", start)
+
+
+async def test_thinkpower_history_recovers_and_rolls_over(
+    hass: HomeAssistant, mock_client, thinkpower_stats
+) -> None:
+    """Reuse good same-day totals during outages and clear old-day values."""
+    midnight = datetime(2026, 12, 26, tzinfo=ZoneInfo("Asia/Kolkata"))
+    client = mock_client.return_value
+    client.async_get_generation_range.return_value = {"dateRangeSumGenerations": 120.5}
+    with patch(
+        "custom_components.syncx.coordinator.local_midnight", return_value=midnight
+    ) as site_day:
+        entry = await setup_entry(hass)
+        coordinator = entry.runtime_data
+        await coordinator.async_refresh()
+        assert client.async_get_generation_range.await_count == 2
+
+        client.async_get_generation_range.side_effect = SyncXConnectionError(
+            "optional fetch failed"
+        )
+        coordinator._history_refresh_after = 0
+        await coordinator.async_refresh()
+        assert client.async_get_generation_range.await_count == 4
+        assert (
+            hass.states.get("sensor.test_plant_generation_this_month").state == "120.5"
+        )
+        assert hass.states.get("sensor.test_plant_grid_voltage").state == "210.2"
+
+        site_day.return_value = midnight + timedelta(days=1)
+        await coordinator.async_refresh()
+        assert client.async_get_generation_range.await_count == 6
+        assert (
+            hass.states.get("sensor.test_plant_generation_this_month").state
+            == STATE_UNKNOWN
+        )

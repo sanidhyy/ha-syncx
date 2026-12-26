@@ -258,6 +258,25 @@ class SyncXApiClient:
         )
         return data if isinstance(data, dict) else {}
 
+    async def async_get_generation_range(
+        self, plant_id: str, start_day: int, end_day: int
+    ) -> dict[str, Any]:
+        """Return daily generation and totals for an inclusive date range."""
+        data = await self._authenticated_get(
+            f"{PRODUCT_BASE_URL}plants/{plant_id}/power-generations"
+            f"?start_date={start_day}&end_date={end_day}"
+        )
+        return data if isinstance(data, dict) else {}
+
+    async def async_get_pv_string_trend(
+        self, plant_id: str, day_start: int
+    ) -> dict[str, Any]:
+        """Return the site's daily voltage, current and power series per input."""
+        data = await self._authenticated_get(
+            f"{PRODUCT_BASE_URL}plants/{plant_id}/stringDetailsTrends?date={day_start}"
+        )
+        return data if isinstance(data, dict) else {}
+
     async def async_get_consumption_trend(
         self, plant_id: str, day_start: int
     ) -> dict[str, Any]:

@@ -59,18 +59,18 @@ def test_flow_map_covers_the_documented_codes() -> None:
     assert "999.9" not in ANIMATION_FLOW_MAP
 
 
-def test_local_day_start_uses_the_site_timezone() -> None:
-    """Midnight is resolved in the plant's own timezone, not the server's."""
-    from datetime import UTC, datetime
+def test_local_midnight_uses_the_site_timezone() -> None:
+    """Resolve midnight in the plant's own timezone."""
+    from datetime import UTC
     from zoneinfo import ZoneInfo
 
-    from custom_components.syncx.coordinator import local_day_start
+    from custom_components.syncx.coordinator import local_midnight
 
-    kolkata = local_day_start("Asia/Kolkata")
-    as_local = datetime.fromtimestamp(kolkata, tz=ZoneInfo("Asia/Kolkata"))
-    assert (as_local.hour, as_local.minute, as_local.second) == (0, 0, 0)
+    kolkata = local_midnight("Asia/Kolkata")
+    assert kolkata.tzinfo == ZoneInfo("Asia/Kolkata")
+    assert (kolkata.hour, kolkata.minute, kolkata.second) == (0, 0, 0)
 
-    # An unknown or missing zone falls back to UTC rather than raising.
-    utc_start = local_day_start("Not/AZone")
-    assert datetime.fromtimestamp(utc_start, tz=UTC).hour == 0
-    assert local_day_start(None) == utc_start
+    utc_start = local_midnight("Not/AZone")
+    assert utc_start.tzinfo == UTC
+    assert utc_start.hour == 0
+    assert local_midnight(None) == utc_start

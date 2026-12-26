@@ -122,6 +122,8 @@ def mock_client(stats_payload):
             "maxInstantiateGenerationEntryValue": 2.894,
         }
     )
+    instance.async_get_generation_range = AsyncMock(return_value={})
+    instance.async_get_pv_string_trend = AsyncMock(return_value={})
     instance.async_get_consumption_trend = AsyncMock(
         return_value={
             "consumption": "4.48",

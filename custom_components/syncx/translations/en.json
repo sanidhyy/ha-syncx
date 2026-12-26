@@ -217,6 +217,39 @@
       },
       "grid_apparent_power": {
         "name": "Grid apparent power"
+      },
+      "generation_yesterday": {
+        "name": "Generation yesterday"
+      },
+      "generation_this_month": {
+        "name": "Generation this month"
+      },
+      "generation_this_year": {
+        "name": "Generation this year"
+      },
+      "best_daily_generation": {
+        "name": "Best daily generation"
+      },
+      "specific_yield_today": {
+        "name": "Specific yield today"
+      },
+      "connected_pv_strings": {
+        "name": "Connected PV strings"
+      },
+      "installed_pv_capacity": {
+        "name": "Installed PV capacity"
+      },
+      "rated_inverter_power": {
+        "name": "Rated inverter power"
+      },
+      "pv_string_voltage_peak_today": {
+        "name": "PV string {number} peak voltage today"
+      },
+      "pv_string_current_peak_today": {
+        "name": "PV string {number} peak current today"
+      },
+      "pv_string_power_peak_today": {
+        "name": "PV string {number} peak power today"
       }
     },
     "binary_sensor": {

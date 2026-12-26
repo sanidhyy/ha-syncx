@@ -225,3 +225,27 @@ async def test_totals_never_decrease(
         )
 
     assert seen == sorted(seen), seen
+
+
+async def test_skips_out_of_order_readings_and_missing_load(
+    hass: HomeAssistant, mock_client, stats_payload
+) -> None:
+    """The accumulator only adds intervals between usable, ordered samples."""
+    set_load(stats_payload, 1000)
+    entry = await setup_entry(hass)
+    entity_id = "sensor.test_plant_home_consumed_energy"
+
+    await repoll(hass, entry, stats_payload, 15)
+    await repoll(hass, entry, stats_payload, -5)
+    await repoll(hass, entry, stats_payload, 20)
+    assert float(hass.states.get(entity_id).state) == pytest.approx(0.5)
+
+    del stats_payload["stats"]["inverterCurrent"]
+    del stats_payload["stats"]["consumptionValue"]
+    await repoll(hass, entry, stats_payload, 15)
+    set_load(stats_payload, 1000)
+    await repoll(hass, entry, stats_payload, 15)
+    assert float(hass.states.get(entity_id).state) == pytest.approx(0.5)
+
+    await repoll(hass, entry, stats_payload, 15)
+    assert float(hass.states.get(entity_id).state) == pytest.approx(0.75)

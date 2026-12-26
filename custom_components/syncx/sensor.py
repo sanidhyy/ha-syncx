@@ -26,10 +26,11 @@ from homeassistant.const import (
     UnitOfPower,
     UnitOfTime,
 )
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from . import SyncXConfigEntry
+from .const import BATTERY_ENTITY_KEYS
 from .coordinator import (
     SyncXCoordinator,
     SyncXData,
@@ -79,6 +80,36 @@ def _apparent(amps: Any, volts: Any) -> float | None:
     if a is None or v is None:
         return None
     return round(a * v, 1)
+
+
+def _solar_voltage(data: SyncXData) -> float | None:
+    """Return the legacy PV voltage only when it identifies one input."""
+    if not data.is_thinkpower_grid_tie:
+        return to_float(data.top("solarVoltage"))
+    string = data.single_pv_string
+    return None if string is None else string.voltage
+
+
+def _solar_current(data: SyncXData) -> float | None:
+    """Return the legacy PV current only when it identifies one input."""
+    if not data.is_thinkpower_grid_tie:
+        return to_float(data.stat("pvCurrent"))
+    string = data.single_pv_string
+    return None if string is None else string.current
+
+
+def _grid_current(data: SyncXData) -> float | None:
+    """Return CT current where the telemetry actually provides it."""
+    if data.is_thinkpower_grid_tie:
+        return None
+    return to_float(data.stat("gridCTCurrent"))
+
+
+def _consumption_today(data: SyncXData) -> float | None:
+    """Read daily consumption where the inverter supports it."""
+    if data.is_thinkpower_grid_tie:
+        return None
+    return to_float(data.top("todayConsumption"))
 
 
 def _battery_power(data: SyncXData) -> float | None:
@@ -133,7 +164,7 @@ SENSORS: tuple[SyncXSensorDescription, ...] = (
         device_class=SensorDeviceClass.POWER,
         native_unit_of_measurement=UnitOfPower.WATT,
         state_class=SensorStateClass.MEASUREMENT,
-        value_fn=lambda d: _kw_to_w(d.stat("solar_power")),
+        value_fn=lambda d: _kw_to_w(d.solar_power_kw),
     ),
     SyncXSensorDescription(
         key="solar_voltage",
@@ -141,7 +172,7 @@ SENSORS: tuple[SyncXSensorDescription, ...] = (
         device_class=SensorDeviceClass.VOLTAGE,
         native_unit_of_measurement=UnitOfElectricPotential.VOLT,
         state_class=SensorStateClass.MEASUREMENT,
-        value_fn=lambda d: to_float(d.top("solarVoltage")),
+        value_fn=_solar_voltage,
     ),
     SyncXSensorDescription(
         key="solar_current",
@@ -149,7 +180,7 @@ SENSORS: tuple[SyncXSensorDescription, ...] = (
         device_class=SensorDeviceClass.CURRENT,
         native_unit_of_measurement=UnitOfElectricCurrent.AMPERE,
         state_class=SensorStateClass.MEASUREMENT,
-        value_fn=lambda d: to_float(d.stat("pvCurrent")),
+        value_fn=_solar_current,
     ),
     SyncXSensorDescription(
         key="generation_today",
@@ -255,7 +286,7 @@ SENSORS: tuple[SyncXSensorDescription, ...] = (
         device_class=SensorDeviceClass.VOLTAGE,
         native_unit_of_measurement=UnitOfElectricPotential.VOLT,
         state_class=SensorStateClass.MEASUREMENT,
-        value_fn=lambda d: to_float(d.stat("input_voltage")),
+        value_fn=lambda d: d.grid_voltage,
     ),
     SyncXSensorDescription(
         key="grid_current",
@@ -263,7 +294,7 @@ SENSORS: tuple[SyncXSensorDescription, ...] = (
         device_class=SensorDeviceClass.CURRENT,
         native_unit_of_measurement=UnitOfElectricCurrent.AMPERE,
         state_class=SensorStateClass.MEASUREMENT,
-        value_fn=lambda d: to_float(d.stat("gridCTCurrent")),
+        value_fn=_grid_current,
     ),
     SyncXSensorDescription(
         key="grid_power",
@@ -298,7 +329,7 @@ SENSORS: tuple[SyncXSensorDescription, ...] = (
         native_unit_of_measurement=UnitOfApparentPower.VOLT_AMPERE,
         state_class=SensorStateClass.MEASUREMENT,
         entity_category=EntityCategory.DIAGNOSTIC,
-        value_fn=lambda d: _apparent(d.stat("gridCTCurrent"), d.stat("input_voltage")),
+        value_fn=lambda d: _apparent(_grid_current(d), d.grid_voltage),
     ),
     SyncXSensorDescription(
         key="load_percentage",
@@ -329,7 +360,7 @@ SENSORS: tuple[SyncXSensorDescription, ...] = (
         device_class=SensorDeviceClass.ENERGY,
         native_unit_of_measurement=UnitOfEnergy.KILO_WATT_HOUR,
         state_class=SensorStateClass.TOTAL_INCREASING,
-        value_fn=lambda d: to_float(d.top("todayConsumption")),
+        value_fn=_consumption_today,
     ),
     SyncXSensorDescription(
         key="consumption_lifetime",
@@ -337,7 +368,9 @@ SENSORS: tuple[SyncXSensorDescription, ...] = (
         device_class=SensorDeviceClass.ENERGY,
         native_unit_of_measurement=UnitOfEnergy.KILO_WATT_HOUR,
         state_class=SensorStateClass.TOTAL_INCREASING,
-        value_fn=lambda d: to_float(d.top("lifetimeConsumption")),
+        value_fn=lambda d: (
+            None if d.is_thinkpower_grid_tie else to_float(d.top("lifetimeConsumption"))
+        ),
     ),
     SyncXSensorDescription(
         key="inverter_frequency",
@@ -430,7 +463,7 @@ SENSORS: tuple[SyncXSensorDescription, ...] = (
         key="operating_mode",
         translation_key="operating_mode",
         entity_category=EntityCategory.DIAGNOSTIC,
-        value_fn=lambda d: d.top("operatingMode"),
+        value_fn=lambda d: None if d.is_thinkpower_grid_tie else d.top("operatingMode"),
     ),
     SyncXSensorDescription(
         key="grid_direction",
@@ -529,6 +562,25 @@ ENERGY_SENSORS: tuple[SyncXEnergyDescription, ...] = (
 )
 
 
+def _pv_sensor_value(data: SyncXData, number: int, measurement: str) -> float | None:
+    """Return a fresh reading for a particular PV string."""
+    pv_string = data.pv_strings.get(number)
+    if pv_string is None or not data.online:
+        return None
+    if measurement == "power":
+        return _kw_to_w(pv_string.power_kw)
+    if measurement == "voltage":
+        return pv_string.voltage
+    return pv_string.current
+
+
+PV_MEASUREMENTS = (
+    ("voltage", SensorDeviceClass.VOLTAGE, UnitOfElectricPotential.VOLT),
+    ("current", SensorDeviceClass.CURRENT, UnitOfElectricCurrent.AMPERE),
+    ("power", SensorDeviceClass.POWER, UnitOfPower.WATT),
+)
+
+
 async def async_setup_entry(
     hass: HomeAssistant,
     entry: SyncXConfigEntry,
@@ -536,13 +588,52 @@ async def async_setup_entry(
 ) -> None:
     """Set up the sensor platform."""
     coordinator = entry.runtime_data
+    grid_tie = coordinator.data.is_thinkpower_grid_tie
     entities: list[SensorEntity] = [
-        SyncXSensor(coordinator, description) for description in SENSORS
+        SyncXSensor(coordinator, description)
+        for description in SENSORS
+        if not grid_tie or description.key not in BATTERY_ENTITY_KEYS
     ]
     entities.extend(
-        SyncXEnergySensor(coordinator, description) for description in ENERGY_SENSORS
+        SyncXEnergySensor(coordinator, description)
+        for description in ENERGY_SENSORS
+        if not grid_tie or description.key not in BATTERY_ENTITY_KEYS
     )
     async_add_entities(entities)
+
+    if not grid_tie:
+        return
+
+    added_strings: set[int] = set()
+
+    @callback
+    def _add_pv_strings() -> None:
+        """Add an input when the inverter first identifies it."""
+        new_strings = coordinator.data.pv_strings.keys() - added_strings
+        if not new_strings:
+            return
+        added_strings.update(new_strings)
+        async_add_entities(
+            SyncXSensor(
+                coordinator,
+                SyncXSensorDescription(
+                    key=f"pv_string_{number}_{measurement}",
+                    translation_key=f"pv_string_{measurement}",
+                    translation_placeholders={"number": str(number)},
+                    device_class=device_class,
+                    native_unit_of_measurement=unit,
+                    state_class=SensorStateClass.MEASUREMENT,
+                    value_fn=lambda data, n=number, m=measurement: _pv_sensor_value(
+                        data, n, m
+                    ),
+                ),
+            )
+            for number in sorted(new_strings)
+            for measurement, device_class, unit in PV_MEASUREMENTS
+        )
+
+    _add_pv_strings()
+    entry.async_on_unload(coordinator.async_add_listener(_add_pv_strings))
 
 
 class SyncXSensor(SyncXEntity, SensorEntity):
@@ -614,20 +705,19 @@ class SyncXEnergySensor(SyncXEntity, RestoreSensor):
         reading = data.last_updated
         power = self.entity_description.power_fn(data)
 
-        if reading is None or power is None:
+        if reading is None:
+            self._last_power = None
             return
 
         previous_time = self._last_reading
         previous_power = self._last_power
+        if previous_time is not None and reading <= previous_time:
+            return
 
-        # Always advance the reference point, even when the sample cannot be
-        # used, so the next interval is measured from the right place.
+        # A newer sample without power ends the current integration interval.
         self._last_reading = reading
         self._last_power = power
-
-        if previous_time is None or previous_power is None:
-            return
-        if reading <= previous_time:
+        if power is None or previous_time is None or previous_power is None:
             return
         if reading - previous_time > MAX_INTEGRATION_GAP:
             return
@@ -636,6 +726,8 @@ class SyncXEnergySensor(SyncXEntity, RestoreSensor):
         self._total += (previous_power + power) / 2.0 * hours / 1000.0
 
     @property
-    def native_value(self) -> float:
-        """Return the accumulated energy in kilowatt hours."""
+    def native_value(self) -> float | None:
+        """Return the accumulated energy when the measured flow is supported."""
+        if self.data.is_thinkpower_grid_tie:
+            return None
         return round(self._total, 3)

@@ -158,11 +158,11 @@ async def test_device_registry_entry(hass: HomeAssistant, mock_client) -> None:
     """The plant appears as one device carrying the hardware details."""
     from homeassistant.helpers import device_registry as dr
 
-    await setup_entry(hass)
+    entry = await setup_entry(hass)
     registry = dr.async_get(hass)
-    device = registry.async_get_device(identifiers={(DOMAIN, "plant-1")})
+    (device,) = dr.async_entries_for_config_entry(registry, entry.entry_id)
 
-    assert device is not None
+    assert (DOMAIN, "plant-1") in device.identifiers
     assert device.manufacturer == "Luminous"
     assert device.model == "Hybrid TX 5kVA/48V"
     assert device.sw_version == "1.3.0"

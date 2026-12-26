@@ -125,11 +125,13 @@ class SyncXApiClient:
                     json=json,
                     headers=request_headers,
                     timeout=REQUEST_TIMEOUT,
+                    allow_redirects=False,
                 ) as response:
                     text = await response.text()
                     if response.status >= 500 and attempt < SERVER_ERROR_ATTEMPTS - 1:
                         _LOGGER.debug(
-                            "Server error %s from %s, retrying", response.status, url
+                            "ConnectX returned server error %s, retrying",
+                            response.status,
                         )
                         await asyncio.sleep(SERVER_ERROR_BACKOFF * (attempt + 1))
                         continue
@@ -149,7 +151,7 @@ class SyncXApiClient:
                     continue
 
         raise SyncXConnectionError(
-            f"Could not reach {url}: {last_error}"
+            f"Could not reach ConnectX ({type(last_error).__name__})"
         ) from last_error
 
     async def _authenticated_get(self, url: str) -> Any:
@@ -172,24 +174,23 @@ class SyncXApiClient:
             envelope_status = body.get("status") if isinstance(body, dict) else None
             if status == 401 or envelope_status == 401:
                 if attempt == 0:
-                    _LOGGER.debug("Token rejected for %s, re-authenticating", url)
+                    _LOGGER.debug("ConnectX token rejected, re-authenticating")
                     self._token = None
                     await self.async_login()
                     continue
                 raise SyncXAuthError("Credentials rejected after re-authentication")
 
+            if status == 204:
+                return None
             if status != 200:
-                message = (
-                    body.get("message") if isinstance(body, dict) else str(body)[:200]
-                )
-                raise SyncXConnectionError(f"{url} returned {status}: {message}")
+                raise SyncXConnectionError(f"ConnectX returned HTTP {status}")
 
             if not isinstance(body, dict):
-                raise SyncXConnectionError(f"{url} returned a non-JSON body")
+                raise SyncXConnectionError("ConnectX returned a non-JSON body")
 
             return body.get("data")
 
-        raise SyncXConnectionError(f"Gave up on {url}")
+        raise SyncXConnectionError("ConnectX authentication retry limit reached")
 
     async def async_get_plants(self) -> list[dict[str, Any]]:
         """Return every plant visible to the account, primary and shared."""

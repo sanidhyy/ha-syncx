@@ -60,6 +60,15 @@
           "battery_power_entity": "Optional. A battery management system reading, positive while charging. The inverter's own current sensing reads zero below a few amps, which can put grid power on the wrong side of zero. Readings are matched against the inverter's own timestamp rather than taken live, because the solar service refreshes only every few minutes.",
           "scan_interval_minutes": "How often to poll. The data logger uploads to the cloud about every five minutes, so a shorter interval does not give fresher data, only a shorter wait to pick up each new sample. 2.5 minutes catches every sample within half a cycle."
         }
+      },
+      "grid_tie": {
+        "title": "Grid-tie inverter settings",
+        "data": {
+          "scan_interval_minutes": "Update interval (minutes)"
+        },
+        "data_description": {
+          "scan_interval_minutes": "The Wi-Fi logger generally uploads a fresh reading about every five minutes."
+        }
       }
     },
     "error": {
@@ -70,6 +79,15 @@
     "sensor": {
       "solar_power": {
         "name": "Solar power"
+      },
+      "pv_string_voltage": {
+        "name": "PV string {number} voltage"
+      },
+      "pv_string_current": {
+        "name": "PV string {number} current"
+      },
+      "pv_string_power": {
+        "name": "PV string {number} power"
       },
       "solar_voltage": {
         "name": "Solar voltage"

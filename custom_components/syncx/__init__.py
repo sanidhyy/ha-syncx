@@ -5,9 +5,11 @@ from __future__ import annotations
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_EMAIL, CONF_PASSWORD, Platform
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .api import SyncXApiClient
+from .const import BATTERY_ENTITY_KEYS, DOMAIN
 from .coordinator import SyncXCoordinator
 
 PLATFORMS: list[Platform] = [Platform.BINARY_SENSOR, Platform.SENSOR]
@@ -27,6 +29,21 @@ async def async_setup_entry(hass: HomeAssistant, entry: SyncXConfigEntry) -> boo
     await coordinator.async_config_entry_first_refresh()
 
     entry.runtime_data = coordinator
+    if coordinator.data.is_thinkpower_grid_tie:
+        # Disable battery entities created by older versions without removing
+        # their IDs or overriding any user/device-level disable settings.
+        registry = er.async_get(hass)
+        battery_ids = {f"{coordinator.plant_id}_{key}" for key in BATTERY_ENTITY_KEYS}
+        for entity in er.async_entries_for_config_entry(registry, entry.entry_id):
+            if (
+                entity.platform == DOMAIN
+                and entity.unique_id in battery_ids
+                and entity.disabled_by is None
+            ):
+                registry.async_update_entity(
+                    entity.entity_id, disabled_by=er.RegistryEntryDisabler.INTEGRATION
+                )
+
     entry.async_on_unload(entry.add_update_listener(async_reload_entry))
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)

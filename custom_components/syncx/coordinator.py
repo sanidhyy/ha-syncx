@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import math
 import re
@@ -414,6 +415,8 @@ class SyncXCoordinator(DataUpdateCoordinator[SyncXData]):
         self._thinkpower_history = ThinkPowerHistory()
         self._history_day: datetime | None = None
         self._history_refresh_after = 0.0
+        self._generation_refresh_after = 0.0
+        self._generation_backfill_task: asyncio.Task[None] | None = None
         self._applied_options = entry.options
         self._estimator: SocEstimator | None = None
         self._soc_enabled = True
@@ -616,12 +619,36 @@ class SyncXCoordinator(DataUpdateCoordinator[SyncXData]):
             generation_this_year=year_total,
             pv_peaks=_pv_string_peaks(pv_trend or {}, midnight) or previous.pv_peaks,
         )
-        await async_backfill_generation(
-            self.hass, self.client, self.plant_id, self._details["plant"], midnight
-        )
         self._history_day = midnight
         self._history_refresh_after = time.monotonic() + _HISTORY_REFRESH_SECONDS
         return self._thinkpower_history
+
+    @callback
+    def _schedule_generation_backfill(
+        self, plant: dict[str, Any], midnight: datetime
+    ) -> None:
+        """Refresh Recorder history in an entry-owned background task."""
+        if (
+            "recorder" not in self.hass.config.components
+            or plant_timezone(plant.get("timeZone")) is None
+        ):
+            return
+        now = time.monotonic()
+        task = self._generation_backfill_task
+        if now < self._generation_refresh_after or (
+            task is not None and not task.done()
+        ):
+            return
+
+        self._generation_refresh_after = now + _HISTORY_REFRESH_SECONDS
+        self._generation_backfill_task = self.config_entry.async_create_background_task(
+            self.hass,
+            async_backfill_generation(
+                self.hass, self.client, self.plant_id, plant, midnight
+            ),
+            f"{self.name} generation backfill",
+            eager_start=False,
+        )
 
     async def _async_update_data(self) -> SyncXData:
         """Fetch one round of data for the configured plant."""
@@ -712,6 +739,7 @@ class SyncXCoordinator(DataUpdateCoordinator[SyncXData]):
         data.flows = {flow: flow in active for flow in ALL_FLOWS}
         if data.is_thinkpower_grid_tie:
             data.pv_strings = _pv_strings(data)
+            self._schedule_generation_backfill(data.plant, midnight)
             # The inverter's AC output does not measure the flow at the meter.
             return data
 

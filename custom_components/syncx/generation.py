@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import math
 from datetime import UTC, date, datetime, time, timedelta, tzinfo
@@ -19,6 +20,7 @@ from .const import DOMAIN
 _LOGGER = logging.getLogger(__name__)
 _HOUR = timedelta(hours=1)
 _FALLBACK_LOOKBACK = timedelta(days=730)
+_BACKFILL_TIMEOUT = 30
 
 
 def plant_timezone(value: Any) -> ZoneInfo | None:
@@ -94,12 +96,8 @@ async def async_backfill_generation(
     plant: dict[str, Any],
     midnight: datetime,
 ) -> None:
-    """Refresh the plant's external solar statistic when Recorder is enabled."""
-    if (
-        "recorder" not in hass.config.components
-        or midnight.tzinfo is None
-        or plant_timezone(plant.get("timeZone")) is None
-    ):
+    """Refresh the plant's external solar statistic in its known timezone."""
+    if midnight.tzinfo is None:
         return
 
     from homeassistant.components.recorder import get_instance
@@ -120,9 +118,10 @@ async def async_backfill_generation(
     statistic_id = f"{DOMAIN}:{slugify(plant_id)}_solar_generation_kwh"
 
     try:
-        result = await client.async_get_generation_range(
-            plant_id, int(start.timestamp()), int(midnight.timestamp())
-        )
+        async with asyncio.timeout(_BACKFILL_TIMEOUT):
+            result = await client.async_get_generation_range(
+                plant_id, int(start.timestamp()), int(midnight.timestamp())
+            )
         fresh = _daily_generation(result, start, midnight, datetime.now(UTC))
         if not fresh:
             return
@@ -178,5 +177,6 @@ async def async_backfill_generation(
         HomeAssistantError,
         RuntimeError,
         SQLAlchemyError,
+        TimeoutError,
     ) as err:
         _LOGGER.debug("Skipping ConnectX generation history this cycle: %s", err)

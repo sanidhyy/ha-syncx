@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import time
 from datetime import UTC, datetime, timedelta
 from unittest.mock import call, patch
@@ -360,7 +361,8 @@ async def test_thinkpower_backfills_solar_generation(
     client.async_get_generation_range.side_effect = generation_range
     statistic_id = "syncx:plant_1_solar_generation_kwh"
 
-    async def read_history():
+    async def read_history(coordinator):
+        await coordinator._generation_backfill_task
         committed = hass.loop.create_future()
         recorder_mock.queue_task(SynchronizeTask(committed))
         await committed
@@ -388,17 +390,18 @@ async def test_thinkpower_backfills_solar_generation(
         assert hass.states.get("sensor.test_plant_solar_power").state == "1018.0"
 
         coordinator = entry.runtime_data
+        assert coordinator._generation_backfill_task is None
         client.async_get_plant.return_value = plant | {"timeZone": zone.key}
         coordinator._poll_count = DETAIL_REFRESH_EVERY
         await coordinator.async_refresh()
-        client.async_get_generation_range.assert_any_await(
-            "plant-1", int(first_day.timestamp()), int(today.timestamp())
-        )
         first_rows = [
             (first_day + timedelta(minutes=30), 6.25, 6.25),
             (today + timedelta(minutes=30), 2.75, 9.0),
         ]
-        assert await read_history() == first_rows
+        assert await read_history(coordinator) == first_rows
+        client.async_get_generation_range.assert_any_await(
+            "plant-1", int(first_day.timestamp()), int(today.timestamp())
+        )
         with patch("homeassistant.util.dt.DEFAULT_TIME_ZONE", zone):
             daily = await recorder_mock.async_add_executor_job(
                 statistics_during_period,
@@ -417,16 +420,16 @@ async def test_thinkpower_backfills_solar_generation(
         for incomplete_plant in (plant, plant | {"timeZone": "Invalid/Zone"}):
             client.async_get_plant.return_value = incomplete_plant
             coordinator._poll_count = DETAIL_REFRESH_EVERY
-            coordinator._history_refresh_after = 0
+            coordinator._generation_refresh_after = 0
             await coordinator.async_refresh()
             assert coordinator.last_update_success
             assert coordinator.data.plant["timeZone"] == zone.key
-            assert await read_history() == first_rows
+            assert await read_history(coordinator) == first_rows
 
         generations[:] = [{"date": int(today.timestamp()), "generation": "4.5"}]
-        coordinator._history_refresh_after = 0
+        coordinator._generation_refresh_after = 0
         await coordinator.async_refresh()
-        assert await read_history() == [
+        assert await read_history(coordinator) == [
             first_rows[0],
             (today + timedelta(minutes=30), 4.5, 10.75),
         ]
@@ -434,10 +437,10 @@ async def test_thinkpower_backfills_solar_generation(
         client.async_get_generation_range.side_effect = SyncXConnectionError(
             "history temporarily unavailable"
         )
-        coordinator._history_refresh_after = 0
+        coordinator._generation_refresh_after = 0
         await coordinator.async_refresh()
         assert coordinator.last_update_success
-        assert (await read_history())[-1] == (
+        assert (await read_history(coordinator))[-1] == (
             today + timedelta(minutes=30),
             4.5,
             10.75,
@@ -445,3 +448,44 @@ async def test_thinkpower_backfills_solar_generation(
         assert (
             hass.states.get("sensor.test_plant_lifetime_generation").state == "1234.5"
         )
+
+
+async def test_thinkpower_backfill_does_not_block_live_updates(
+    recorder_mock, hass: HomeAssistant, mock_client, thinkpower_stats
+) -> None:
+    """A slow import leaves setup and refresh usable and is cancelled on unload."""
+    first_day = datetime(2025, 4, 10, tzinfo=UTC)
+    client = mock_client.return_value
+    client.async_get_plant.return_value = {
+        "timeZone": "UTC",
+        "plantName": "Test Plant",
+        "installationDate": int(first_day.timestamp()),
+    }
+    backfill_started = asyncio.Event()
+    release_backfill = asyncio.Event()
+
+    async def generation_range(plant_id, start, end):
+        if start == int(first_day.timestamp()):
+            backfill_started.set()
+            await release_backfill.wait()
+        return {}
+
+    client.async_get_generation_range.side_effect = generation_range
+    try:
+        entry = await asyncio.wait_for(setup_entry(hass), timeout=5)
+        await asyncio.wait_for(backfill_started.wait(), timeout=5)
+        coordinator = entry.runtime_data
+        task = coordinator._generation_backfill_task
+        assert not task.done()
+        assert hass.states.get("sensor.test_plant_solar_power").state == "1018.0"
+
+        thinkpower_stats["stats"]["solar_power"] = "1.125"
+        coordinator._generation_refresh_after = 0
+        await asyncio.wait_for(coordinator.async_refresh(), timeout=5)
+        assert hass.states.get("sensor.test_plant_solar_power").state == "1125.0"
+        assert coordinator._generation_backfill_task is task
+
+        assert await hass.config_entries.async_unload(entry.entry_id)
+        assert task.cancelled()
+    finally:
+        release_backfill.set()

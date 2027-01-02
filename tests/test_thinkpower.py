@@ -28,7 +28,7 @@ def mock_recorder_before_hass(recorder_db_url: str) -> None:
 
 @pytest.fixture
 def thinkpower_stats(mock_client) -> dict:
-    """Return the shape reported by an NXI T130 with one PV string."""
+    """Return synthetic readings in the NXI T130 single-string format."""
     stats = {
         "inverterType": "ThinkPower",
         "inverterModel": "Grid Tie Inverter-NXIT 130",
@@ -39,28 +39,28 @@ def thinkpower_stats(mock_client) -> dict:
         "animationFlow": "5.1",
         "todayConsumption": "0 kWh",
         "lifetimeConsumption": "null kWh",
-        "lifetimeGeneration": "1472.9 kWh",
+        "lifetimeGeneration": "1234.5 kWh",
         "stats": {
             "last_updated_timestamp": int(time.time()),
             "grid_state": "0",
             "input_voltage": "0",
             "gridCTCurrent": "0",
-            "phase_a_voltage": "210.2",
-            "solar_power": "0.729",
-            "generation": "5.0",
-            "totalGrid": "0.729",
-            "feed_in": "1472.9",
-            "pvVoltage1": "243.2",
-            "pvCurrent1": "3.1",
-            "pvPower1": "0.75",
+            "phase_a_voltage": "231.4",
+            "solar_power": "1.018",
+            "generation": "6.75",
+            "totalGrid": "1.018",
+            "feed_in": "1234.5",
+            "pvVoltage1": "248.0",
+            "pvCurrent1": "4.1",
+            "pvPower1": "1.02",
             "pvVoltage2": "0.0",
             "pvCurrent2": "0.0",
             "pvPower2": "0.0",
             "stringDetailsStats": {
                 "pvNames": ["PV 1"],
-                "pvVoltages": ["243.2"],
-                "pvCurrents": ["3.1"],
-                "pvPowers": ["0.75"],
+                "pvVoltages": ["248.0"],
+                "pvCurrents": ["4.1"],
+                "pvPowers": ["1.02"],
             },
         },
     }
@@ -75,15 +75,15 @@ async def test_thinkpower_reports_measured_solar_and_grid_data(
     await setup_entry(hass)
 
     for name, value in {
-        "grid_voltage": "210.2",
-        "solar_voltage": "243.2",
-        "solar_current": "3.1",
-        "solar_power": "729.0",
-        "generation_today": "5.0",
-        "lifetime_generation": "1472.9",
-        "pv_string_1_voltage": "243.2",
-        "pv_string_1_current": "3.1",
-        "pv_string_1_power": "750.0",
+        "grid_voltage": "231.4",
+        "solar_voltage": "248.0",
+        "solar_current": "4.1",
+        "solar_power": "1018.0",
+        "generation_today": "6.75",
+        "lifetime_generation": "1234.5",
+        "pv_string_1_voltage": "248.0",
+        "pv_string_1_current": "4.1",
+        "pv_string_1_power": "1020.0",
     }.items():
         assert hass.states.get(f"sensor.test_plant_{name}").state == value
 
@@ -188,14 +188,14 @@ async def test_thinkpower_discovers_strings_after_darkness(
     thinkpower_stats.pop("inverterType")
     await entry.runtime_data.async_refresh()
     await hass.async_block_till_done()
-    assert hass.states.get("sensor.test_plant_pv_string_1_power").state == "750.0"
+    assert hass.states.get("sensor.test_plant_pv_string_1_power").state == "1020.0"
 
     stats["last_updated_timestamp"] = int(time.time()) - 7200
     await entry.runtime_data.async_refresh()
     await hass.async_block_till_done()
     assert hass.states.get("sensor.test_plant_pv_string_1_power").state == STATE_UNKNOWN
     assert hass.states.get("sensor.test_plant_grid_voltage").state == STATE_UNKNOWN
-    assert hass.states.get("sensor.test_plant_lifetime_generation").state == "1472.9"
+    assert hass.states.get("sensor.test_plant_lifetime_generation").state == "1234.5"
 
 
 async def test_thinkpower_options_only_expose_polling(
@@ -218,23 +218,23 @@ async def test_thinkpower_reports_calendar_generation_and_pv_peaks(
     hass: HomeAssistant, mock_client, thinkpower_stats
 ) -> None:
     """Use history for verified totals and peaks without adding an unused channel."""
-    site_midnight = datetime(2026, 12, 26, tzinfo=ZoneInfo("Asia/Kolkata"))
+    site_midnight = datetime(2025, 5, 12, tzinfo=ZoneInfo("Asia/Kolkata"))
     start = int(site_midnight.timestamp())
     client = mock_client.return_value
     client.async_get_plant.return_value = {"timeZone": "Asia/Kolkata"}
     client.async_get_generation_trend.side_effect = [
-        {"generation": "5.40"},
-        {"generation": "5.50"},
+        {"generation": "6.75"},
+        {"generation": "8.25"},
     ]
     client.async_get_generation_range.side_effect = [
-        {"dateRangeSumGenerations": 187.7},
-        {"dateRangeSumGenerations": 1455.8},
+        {"dateRangeSumGenerations": 92.6},
+        {"dateRangeSumGenerations": 940.25},
     ]
     thinkpower_stats.update(
-        peakDailyGeneration=19.4,
-        peakDailyGenerationDate=int(site_midnight.replace(day=19).timestamp()),
-        kwh_kwp=1.8,
-        solarPVInstalled="3 kW",
+        peakDailyGeneration=12.8,
+        peakDailyGenerationDate=int(site_midnight.replace(day=7).timestamp()),
+        kwh_kwp=1.9,
+        solarPVInstalled="3.6 kW",
         inverterRating=3,
     )
     client.async_get_pv_string_trend.return_value = {
@@ -249,9 +249,9 @@ async def test_thinkpower_reports_calendar_generation_and_pv_peaks(
             {field: [{"time": start + 300, metric: "0"}]},
         ]
         for metric, field, value in (
-            ("voltage", "instantiatepVVoltage", "252.9"),
-            ("current", "instantiatepVCurrent", "6.1"),
-            ("power", "instantiatepVPower", "1.45"),
+            ("voltage", "instantiatepVVoltage", "260.0"),
+            ("current", "instantiatepVCurrent", "5.2"),
+            ("power", "instantiatepVPower", "1.3"),
         )
     }
     client.async_get_pv_string_trend.return_value["connectedStringCount"] = 1
@@ -261,17 +261,17 @@ async def test_thinkpower_reports_calendar_generation_and_pv_peaks(
         await setup_entry(hass)
 
     for key, value in {
-        "generation_yesterday": "5.5",
-        "generation_this_month": "187.7",
-        "generation_this_year": "1455.8",
-        "best_daily_generation": "19.4",
-        "specific_yield_today": "1.8",
+        "generation_yesterday": "8.25",
+        "generation_this_month": "92.6",
+        "generation_this_year": "940.25",
+        "best_daily_generation": "12.8",
+        "specific_yield_today": "1.9",
         "connected_pv_strings": "1",
-        "installed_pv_capacity": "3.0",
+        "installed_pv_capacity": "3.6",
         "rated_inverter_power": "3.0",
-        "pv_string_1_peak_voltage_today": "252.9",
-        "pv_string_1_peak_current_today": "6.1",
-        "pv_string_1_peak_power_today": "1450.0",
+        "pv_string_1_peak_voltage_today": "260.0",
+        "pv_string_1_peak_current_today": "5.2",
+        "pv_string_1_peak_power_today": "1300.0",
     }.items():
         state = hass.states.get(f"sensor.test_plant_{key}")
         assert state is not None, key
@@ -279,7 +279,7 @@ async def test_thinkpower_reports_calendar_generation_and_pv_peaks(
 
     assert (
         hass.states.get("sensor.test_plant_best_daily_generation").attributes["date"]
-        == "2026-12-19"
+        == "2025-05-07"
     )
     assert hass.states.get("sensor.test_plant_pv_string_2_peak_power_today") is None
     client.async_get_generation_range.assert_has_awaits(
@@ -297,9 +297,9 @@ async def test_thinkpower_history_recovers_and_rolls_over(
     hass: HomeAssistant, mock_client, thinkpower_stats
 ) -> None:
     """Reuse good same-day totals during outages and clear old-day values."""
-    midnight = datetime(2026, 12, 26, tzinfo=ZoneInfo("Asia/Kolkata"))
+    midnight = datetime(2025, 5, 12, tzinfo=ZoneInfo("Asia/Kolkata"))
     client = mock_client.return_value
-    client.async_get_generation_range.return_value = {"dateRangeSumGenerations": 120.5}
+    client.async_get_generation_range.return_value = {"dateRangeSumGenerations": 125.25}
     with patch(
         "custom_components.syncx.coordinator.local_midnight", return_value=midnight
     ) as site_day:
@@ -315,9 +315,9 @@ async def test_thinkpower_history_recovers_and_rolls_over(
         await coordinator.async_refresh()
         assert client.async_get_generation_range.await_count == 4
         assert (
-            hass.states.get("sensor.test_plant_generation_this_month").state == "120.5"
+            hass.states.get("sensor.test_plant_generation_this_month").state == "125.25"
         )
-        assert hass.states.get("sensor.test_plant_grid_voltage").state == "210.2"
+        assert hass.states.get("sensor.test_plant_grid_voltage").state == "231.4"
 
         site_day.return_value = midnight + timedelta(days=1)
         await coordinator.async_refresh()
@@ -333,7 +333,7 @@ async def test_thinkpower_backfills_solar_generation(
 ) -> None:
     """Backfill the Energy source and keep old days when a refresh omits them."""
     zone = ZoneInfo("Asia/Kolkata")
-    first_day = datetime(2026, 8, 23, tzinfo=zone)
+    first_day = datetime(2025, 4, 10, tzinfo=zone)
     missing_day = first_day + timedelta(days=1)
     today = first_day + timedelta(days=2)
     client = mock_client.return_value
@@ -343,15 +343,15 @@ async def test_thinkpower_backfills_solar_generation(
         "installationDate": int((first_day + timedelta(hours=10)).timestamp()),
     }
     generations = [
-        {"date": int(today.timestamp()), "generation": "2.4"},
-        {"date": int(first_day.timestamp()), "generation": "7.0"},
+        {"date": int(today.timestamp()), "generation": "2.75"},
+        {"date": int(first_day.timestamp()), "generation": "6.25"},
         {"date": int(missing_day.timestamp()), "generation": "invalid"},
     ]
 
     def generation_range(plant_id, start, end):
         if start == int(first_day.timestamp()):
             return {"generations": generations}
-        return {"dateRangeSumGenerations": 9.4}
+        return {"dateRangeSumGenerations": 9.0}
 
     client.async_get_generation_range.side_effect = generation_range
     statistic_id = "syncx:plant_1_solar_generation_kwh"
@@ -383,8 +383,8 @@ async def test_thinkpower_backfills_solar_generation(
             "plant-1", int(first_day.timestamp()), int(today.timestamp())
         )
         first_rows = [
-            (first_day + timedelta(minutes=30), 7.0, 7.0),
-            (today + timedelta(minutes=30), 2.4, 9.4),
+            (first_day + timedelta(minutes=30), 6.25, 6.25),
+            (today + timedelta(minutes=30), 2.75, 9.0),
         ]
         assert await read_history() == first_rows
         with patch("homeassistant.util.dt.DEFAULT_TIME_ZONE", zone):
@@ -398,15 +398,17 @@ async def test_thinkpower_backfills_solar_generation(
                 None,
                 {"change"},
             )
-        assert [row["change"] for row in daily[statistic_id]] == pytest.approx([7, 2.4])
+        assert [row["change"] for row in daily[statistic_id]] == pytest.approx(
+            [6.25, 2.75]
+        )
 
         coordinator = entry.runtime_data
-        generations[:] = [{"date": int(today.timestamp()), "generation": "4.2"}]
+        generations[:] = [{"date": int(today.timestamp()), "generation": "4.5"}]
         coordinator._history_refresh_after = 0
         await coordinator.async_refresh()
         assert await read_history() == [
             first_rows[0],
-            (today + timedelta(minutes=30), 4.2, 11.2),
+            (today + timedelta(minutes=30), 4.5, 10.75),
         ]
 
         client.async_get_generation_range.side_effect = SyncXConnectionError(
@@ -417,9 +419,9 @@ async def test_thinkpower_backfills_solar_generation(
         assert coordinator.last_update_success
         assert (await read_history())[-1] == (
             today + timedelta(minutes=30),
-            4.2,
-            11.2,
+            4.5,
+            10.75,
         )
         assert (
-            hass.states.get("sensor.test_plant_lifetime_generation").state == "1472.9"
+            hass.states.get("sensor.test_plant_lifetime_generation").state == "1234.5"
         )

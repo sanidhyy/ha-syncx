@@ -13,10 +13,12 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import ATTR_UNIT_OF_MEASUREMENT, UnitOfPower
 from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers.event import async_track_state_change_event
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
+from homeassistant.util.unit_conversion import PowerConverter
 
 from .api import SyncXApiClient, SyncXAuthError, SyncXConnectionError
 from .battery import SocEstimator, SocEstimatorConfig, SocResult, parse_curve
@@ -498,9 +500,13 @@ class SyncXCoordinator(DataUpdateCoordinator[SyncXData]):
             state = event.data.get("new_state")
             if state is None:
                 return
-            watts = to_float(state.state)
-            if watts is None:
+            power = to_float(state.state)
+            if power is None:
                 return
+            unit = state.attributes.get(ATTR_UNIT_OF_MEASUREMENT, UnitOfPower.WATT)
+            if not isinstance(unit, str) or unit not in PowerConverter.VALID_UNITS:
+                return
+            watts = PowerConverter.convert(power, unit, UnitOfPower.WATT)
             self._battery_history.append((state.last_updated, watts))
             cutoff = datetime.now(tz=UTC) - BATTERY_HISTORY_SPAN
             while self._battery_history and self._battery_history[0][0] < cutoff:

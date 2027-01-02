@@ -6,7 +6,12 @@ from unittest.mock import AsyncMock
 
 import pytest
 from homeassistant.config_entries import ConfigEntryState
-from homeassistant.const import CONF_EMAIL, CONF_PASSWORD
+from homeassistant.const import (
+    ATTR_UNIT_OF_MEASUREMENT,
+    CONF_EMAIL,
+    CONF_PASSWORD,
+    UnitOfPower,
+)
 from homeassistant.core import HomeAssistant
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
@@ -476,8 +481,12 @@ async def test_load_falls_back_when_primaries_are_missing(
     assert float(hass.states.get("sensor.test_plant_load_power").state) == 640.0
 
 
+@pytest.mark.parametrize(
+    ("reading", "unit"),
+    [("492", None), ("492", UnitOfPower.WATT), ("0.492", UnitOfPower.KILO_WATT)],
+)
 async def test_external_battery_sensor_is_preferred(
-    hass: HomeAssistant, mock_client, stats_payload
+    hass: HomeAssistant, mock_client, stats_payload, reading, unit
 ) -> None:
     """A BMS reading taken at the inverter's own moment wins over its sensing.
 
@@ -507,7 +516,10 @@ async def test_external_battery_sensor_is_preferred(
     await hass.async_block_till_done()
 
     # The reading has to arrive as a state change, which is how it is buffered.
-    hass.states.async_set("sensor.bms_power", "492", {"device_class": "power"})
+    attributes = {"device_class": "power"}
+    if unit is not None:
+        attributes[ATTR_UNIT_OF_MEASUREMENT] = unit
+    hass.states.async_set("sensor.bms_power", reading, attributes)
     await hass.async_block_till_done()
     await entry.runtime_data.async_refresh()
     await hass.async_block_till_done()
@@ -564,10 +576,13 @@ async def test_stale_bms_reading_is_not_used(
     assert float(battery.state) == pytest.approx(106.0, abs=1.0)
 
 
-async def test_falls_back_when_external_sensor_unavailable(
-    hass: HomeAssistant, mock_client, stats_payload
+@pytest.mark.parametrize(
+    ("reading", "unit"), [("unavailable", UnitOfPower.WATT), ("5", "kWh")]
+)
+async def test_falls_back_when_external_sensor_unusable(
+    hass: HomeAssistant, mock_client, stats_payload, reading, unit
 ) -> None:
-    """Losing the BMS degrades accuracy rather than breaking the integration."""
+    """Use the inverter when the external reading or its unit is unusable."""
     from custom_components.syncx.const import CONF_BATTERY_POWER_ENTITY
 
     set_solar(stats_payload, 500)
@@ -575,8 +590,6 @@ async def test_falls_back_when_external_sensor_unavailable(
     stats_payload["stats"]["charging_current"] = "2.0"
     stats_payload["stats"]["discharge"] = "0.0"
     stats_payload["batteryVoltage"] = "53.0"
-
-    hass.states.async_set("sensor.bms_power", "unavailable", {})
 
     entry = MockConfigEntry(
         domain=DOMAIN,
@@ -588,10 +601,14 @@ async def test_falls_back_when_external_sensor_unavailable(
     await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done()
 
+    hass.states.async_set("sensor.bms_power", reading, {ATTR_UNIT_OF_MEASUREMENT: unit})
+    await hass.async_block_till_done()
+    await entry.runtime_data.async_refresh()
+
     # back to the inverter's own figure, 53.0 V x 2.0 A
-    assert float(
-        hass.states.get("sensor.test_plant_battery_power").state
-    ) == pytest.approx(106.0, abs=1.0)
+    battery = hass.states.get("sensor.test_plant_battery_power")
+    assert battery.attributes["source"] == "inverter"
+    assert float(battery.state) == pytest.approx(106.0, abs=1.0)
 
 
 async def test_no_external_sensor_uses_the_inverter(

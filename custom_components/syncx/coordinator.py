@@ -48,6 +48,7 @@ from .const import (
     GRID_DEADBAND_W,
     STALE_AFTER,
 )
+from .generation import async_backfill_generation
 
 _LOGGER = logging.getLogger(__name__)
 _HISTORY_REFRESH_SECONDS = 30 * 60
@@ -617,6 +618,9 @@ class SyncXCoordinator(DataUpdateCoordinator[SyncXData]):
             generation_this_month=month_total,
             generation_this_year=year_total,
             pv_peaks=_pv_string_peaks(pv_trend or {}, midnight) or previous.pv_peaks,
+        )
+        await async_backfill_generation(
+            self.hass, self.client, self.plant_id, self._details["plant"], midnight
         )
         self._history_day = midnight
         self._history_refresh_after = time.monotonic() + _HISTORY_REFRESH_SECONDS

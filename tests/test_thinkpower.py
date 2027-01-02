@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import time
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from unittest.mock import call, patch
 from zoneinfo import ZoneInfo
 
 import pytest
+from homeassistant.components.recorder.statistics import statistics_during_period
+from homeassistant.components.recorder.tasks import SynchronizeTask
 from homeassistant.const import STATE_UNKNOWN
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import entity_registry as er
@@ -17,6 +19,11 @@ from custom_components.syncx.api import SyncXConnectionError
 from custom_components.syncx.const import CONF_SCAN_INTERVAL, DOMAIN
 
 from .test_init import ENTRY_DATA, setup_entry
+
+
+@pytest.fixture
+def mock_recorder_before_hass(recorder_db_url: str) -> None:
+    """Prepare the database URL before the Home Assistant fixture starts."""
 
 
 @pytest.fixture
@@ -318,4 +325,101 @@ async def test_thinkpower_history_recovers_and_rolls_over(
         assert (
             hass.states.get("sensor.test_plant_generation_this_month").state
             == STATE_UNKNOWN
+        )
+
+
+async def test_thinkpower_backfills_solar_generation(
+    recorder_mock, hass: HomeAssistant, mock_client, thinkpower_stats
+) -> None:
+    """Backfill the Energy source and keep old days when a refresh omits them."""
+    zone = ZoneInfo("Asia/Kolkata")
+    first_day = datetime(2026, 8, 23, tzinfo=zone)
+    missing_day = first_day + timedelta(days=1)
+    today = first_day + timedelta(days=2)
+    client = mock_client.return_value
+    client.async_get_plant.return_value = {
+        "timeZone": zone.key,
+        "plantName": "Test Plant",
+        "installationDate": int((first_day + timedelta(hours=10)).timestamp()),
+    }
+    generations = [
+        {"date": int(today.timestamp()), "generation": "2.4"},
+        {"date": int(first_day.timestamp()), "generation": "7.0"},
+        {"date": int(missing_day.timestamp()), "generation": "invalid"},
+    ]
+
+    def generation_range(plant_id, start, end):
+        if start == int(first_day.timestamp()):
+            return {"generations": generations}
+        return {"dateRangeSumGenerations": 9.4}
+
+    client.async_get_generation_range.side_effect = generation_range
+    statistic_id = "syncx:plant_1_solar_generation_kwh"
+
+    async def read_history():
+        committed = hass.loop.create_future()
+        recorder_mock.queue_task(SynchronizeTask(committed))
+        await committed
+        result = await recorder_mock.async_add_executor_job(
+            statistics_during_period,
+            hass,
+            first_day.astimezone(UTC) - timedelta(hours=2),
+            None,
+            {statistic_id},
+            "hour",
+            None,
+            {"state", "sum"},
+        )
+        return [
+            (datetime.fromtimestamp(row["start"], zone), row.get("state"), row["sum"])
+            for row in result[statistic_id]
+        ]
+
+    with patch(
+        "custom_components.syncx.coordinator.local_midnight", return_value=today
+    ):
+        entry = await setup_entry(hass)
+        client.async_get_generation_range.assert_any_await(
+            "plant-1", int(first_day.timestamp()), int(today.timestamp())
+        )
+        first_rows = [
+            (first_day + timedelta(minutes=30), 7.0, 7.0),
+            (today + timedelta(minutes=30), 2.4, 9.4),
+        ]
+        assert await read_history() == first_rows
+        with patch("homeassistant.util.dt.DEFAULT_TIME_ZONE", zone):
+            daily = await recorder_mock.async_add_executor_job(
+                statistics_during_period,
+                hass,
+                first_day.astimezone(UTC),
+                None,
+                {statistic_id},
+                "day",
+                None,
+                {"change"},
+            )
+        assert [row["change"] for row in daily[statistic_id]] == pytest.approx([7, 2.4])
+
+        coordinator = entry.runtime_data
+        generations[:] = [{"date": int(today.timestamp()), "generation": "4.2"}]
+        coordinator._history_refresh_after = 0
+        await coordinator.async_refresh()
+        assert await read_history() == [
+            first_rows[0],
+            (today + timedelta(minutes=30), 4.2, 11.2),
+        ]
+
+        client.async_get_generation_range.side_effect = SyncXConnectionError(
+            "history temporarily unavailable"
+        )
+        coordinator._history_refresh_after = 0
+        await coordinator.async_refresh()
+        assert coordinator.last_update_success
+        assert (await read_history())[-1] == (
+            today + timedelta(minutes=30),
+            4.2,
+            11.2,
+        )
+        assert (
+            hass.states.get("sensor.test_plant_lifetime_generation").state == "1472.9"
         )

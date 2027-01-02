@@ -38,7 +38,7 @@ work". If you are on an older release and hit a problem, please open an issue.
 ### HACS
 
 1. In HACS, open the three dot menu and choose **Custom repositories**.
-2. Add `https://github.com/navjottomer/ha-syncx` with the category
+2. Add `https://github.com/sanidhyy/ha-syncx` with the category
    **Integration**.
 3. Install **Luminous ConnectX** and restart Home Assistant.
 

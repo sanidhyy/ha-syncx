@@ -3,7 +3,7 @@
   "name": "Luminous ConnectX",
   "after_dependencies": ["recorder"],
   "codeowners": [
-    "@navjottomer"
+    "@sanidhyy"
   ],
   "config_flow": true,
   "documentation": "https://github.com/sanidhyy/ha-syncx",

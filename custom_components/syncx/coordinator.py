@@ -8,7 +8,7 @@ import math
 import re
 import time
 from collections import deque
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -54,6 +54,7 @@ from .generation import async_backfill_generation, plant_timezone
 
 _LOGGER = logging.getLogger(__name__)
 _HISTORY_REFRESH_SECONDS = 30 * 60
+_HISTORY_REQUEST_TIMEOUT = 30
 
 _NUMBER = re.compile(r"-?\d+(?:\.\d+)?")
 _PV_STRING_NAME = re.compile(r"PV\s*([1-9]\d*)", re.IGNORECASE)
@@ -417,6 +418,7 @@ class SyncXCoordinator(DataUpdateCoordinator[SyncXData]):
         self._thinkpower_history = ThinkPowerHistory()
         self._history_day: datetime | None = None
         self._history_refresh_after = 0.0
+        self._history_task: asyncio.Task[None] | None = None
         self._generation_refresh_after = 0.0
         self._generation_backfill_task: asyncio.Task[None] | None = None
         self._applied_options = entry.options
@@ -571,35 +573,62 @@ class SyncXCoordinator(DataUpdateCoordinator[SyncXData]):
             _LOGGER.debug("Skipping %s this cycle: %s", label, err)
             return None
 
-    async def _async_get_thinkpower_history(
-        self, midnight: datetime
-    ) -> ThinkPowerHistory:
-        """Refresh optional history more slowly than live telemetry."""
-        same_day = midnight == self._history_day
-        if same_day and time.monotonic() < self._history_refresh_after:
-            return self._thinkpower_history
+    @callback
+    def _schedule_thinkpower_history(self, midnight: datetime) -> None:
+        """Refresh calendar and PV history independently of live telemetry."""
+        now = time.monotonic()
+        task = self._history_task
+        if midnight == self._history_day:
+            if now < self._history_refresh_after or (
+                task is not None and not task.done()
+            ):
+                return
+        else:
+            if task is not None and not task.done():
+                task.cancel()
+            self._history_day = midnight
+            self._thinkpower_history = ThinkPowerHistory()
 
-        previous = self._thinkpower_history if same_day else ThinkPowerHistory()
+        self._history_refresh_after = now + _HISTORY_REFRESH_SECONDS
+        self._history_task = self.config_entry.async_create_background_task(
+            self.hass,
+            self._async_refresh_thinkpower_history(midnight),
+            f"{self.name} calendar and PV history",
+            eager_start=False,
+        )
+
+    async def _async_refresh_thinkpower_history(self, midnight: datetime) -> None:
+        """Fetch supplementary readings and publish them with the latest poll."""
+
+        async def fetch(awaitable, label: str) -> dict[str, Any]:
+            try:
+                async with asyncio.timeout(_HISTORY_REQUEST_TIMEOUT):
+                    return await awaitable
+            except (SyncXAuthError, SyncXConnectionError, TimeoutError) as err:
+                _LOGGER.debug("Skipping %s this cycle: %s", label, err)
+                return {}
+
+        previous = self._thinkpower_history
         yesterday = previous.generation_yesterday
         if yesterday is None:
-            trend = await self._optional(
+            trend = await fetch(
                 self.client.async_get_generation_trend(
                     self.plant_id, int((midnight - timedelta(days=1)).timestamp())
                 ),
                 "yesterday's generation",
             )
-            yesterday = to_float((trend or {}).get("generation"))
+            yesterday = to_float(trend.get("generation"))
 
         async def generation_total(
             start: datetime, cached: float | None
         ) -> float | None:
-            trend = await self._optional(
+            trend = await fetch(
                 self.client.async_get_generation_range(
                     self.plant_id, int(start.timestamp()), int(midnight.timestamp())
                 ),
                 "calendar generation totals",
             )
-            total = to_float((trend or {}).get("dateRangeSumGenerations"))
+            total = to_float(trend.get("dateRangeSumGenerations"))
             return cached if total is None else total
 
         this_month = midnight.replace(day=1)
@@ -610,14 +639,14 @@ class SyncXCoordinator(DataUpdateCoordinator[SyncXData]):
             if this_month == this_year
             else await generation_total(this_year, previous.generation_this_year)
         )
-        pv_trend = await self._optional(
+        pv_trend = await fetch(
             self.client.async_get_pv_string_trend(
                 self.plant_id, int(midnight.timestamp())
             ),
             "PV string history",
         )
-        connected_pv_strings = (pv_trend or {}).get("connectedStringCount")
-        self._thinkpower_history = ThinkPowerHistory(
+        connected_pv_strings = pv_trend.get("connectedStringCount")
+        history = ThinkPowerHistory(
             connected_pv_strings=(
                 connected_pv_strings
                 if type(connected_pv_strings) is int and connected_pv_strings >= 0
@@ -626,11 +655,15 @@ class SyncXCoordinator(DataUpdateCoordinator[SyncXData]):
             generation_yesterday=yesterday,
             generation_this_month=month_total,
             generation_this_year=year_total,
-            pv_peaks=_pv_string_peaks(pv_trend or {}, midnight) or previous.pv_peaks,
+            pv_peaks=_pv_string_peaks(pv_trend, midnight) or previous.pv_peaks,
         )
-        self._history_day = midnight
-        self._history_refresh_after = time.monotonic() + _HISTORY_REFRESH_SECONDS
-        return self._thinkpower_history
+        if self._history_day != midnight or history == previous:
+            return
+        self._thinkpower_history = history
+        if self.data is not None and self.data.is_thinkpower_grid_tie:
+            # A history update should preserve the live poll's status and interval.
+            self.data = replace(self.data, thinkpower_history=history)
+            self.async_update_listeners()
 
     @callback
     def _schedule_generation_backfill(
@@ -712,10 +745,6 @@ class SyncXCoordinator(DataUpdateCoordinator[SyncXData]):
                     "consumption trend",
                 )
             )
-            if data.is_thinkpower_grid_tie:
-                data.thinkpower_history = await self._async_get_thinkpower_history(
-                    midnight
-                )
             alerts = await self._optional(
                 self.client.async_get_alerts(self.plant_id), "alerts"
             )
@@ -748,6 +777,8 @@ class SyncXCoordinator(DataUpdateCoordinator[SyncXData]):
         data.flows = {flow: flow in active for flow in ALL_FLOWS}
         if data.is_thinkpower_grid_tie:
             data.pv_strings = _pv_strings(data)
+            self._schedule_thinkpower_history(midnight)
+            data.thinkpower_history = self._thinkpower_history
             self._schedule_generation_backfill(data.plant, midnight)
             # The inverter's AC output does not measure the flow at the meter.
             return data

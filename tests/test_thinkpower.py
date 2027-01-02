@@ -11,7 +11,7 @@ from zoneinfo import ZoneInfo
 import pytest
 from homeassistant.components.recorder.statistics import statistics_during_period
 from homeassistant.components.recorder.tasks import SynchronizeTask
-from homeassistant.const import STATE_UNKNOWN
+from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import entity_registry as er
 from pytest_homeassistant_custom_component.common import MockConfigEntry
@@ -263,7 +263,9 @@ async def test_thinkpower_reports_calendar_generation_and_pv_peaks(
     with patch(
         "custom_components.syncx.coordinator.local_midnight", return_value=site_midnight
     ):
-        await setup_entry(hass)
+        entry = await setup_entry(hass)
+        await entry.runtime_data._history_task
+        await hass.async_block_till_done()
 
     for key, value in {
         "generation_yesterday": "8.25",
@@ -310,6 +312,7 @@ async def test_thinkpower_history_recovers_and_rolls_over(
     ) as site_day:
         entry = await setup_entry(hass)
         coordinator = entry.runtime_data
+        await coordinator._history_task
         await coordinator.async_refresh()
         assert client.async_get_generation_range.await_count == 2
 
@@ -318,6 +321,7 @@ async def test_thinkpower_history_recovers_and_rolls_over(
         )
         coordinator._history_refresh_after = 0
         await coordinator.async_refresh()
+        await coordinator._history_task
         assert client.async_get_generation_range.await_count == 4
         assert (
             hass.states.get("sensor.test_plant_generation_this_month").state == "125.25"
@@ -326,11 +330,63 @@ async def test_thinkpower_history_recovers_and_rolls_over(
 
         site_day.return_value = midnight + timedelta(days=1)
         await coordinator.async_refresh()
+        await coordinator._history_task
         assert client.async_get_generation_range.await_count == 6
         assert (
             hass.states.get("sensor.test_plant_generation_this_month").state
             == STATE_UNKNOWN
         )
+
+
+@pytest.mark.parametrize("live_failure", [False, True])
+async def test_slow_thinkpower_calendar_history_does_not_block_live_updates(
+    hass: HomeAssistant, mock_client, thinkpower_stats, live_failure: bool
+) -> None:
+    """Publish calendar totals separately and preserve live sensor availability."""
+    midnight = datetime(2025, 5, 12, tzinfo=UTC)
+    month_start = int(midnight.replace(day=1).timestamp())
+    client = mock_client.return_value
+    history_started = asyncio.Event()
+    release_history = asyncio.Event()
+
+    async def generation_range(plant_id, start, end):
+        if start == month_start:
+            history_started.set()
+            await release_history.wait()
+        return {"dateRangeSumGenerations": 125.25}
+
+    client.async_get_generation_range.side_effect = generation_range
+    with patch(
+        "custom_components.syncx.coordinator.local_midnight", return_value=midnight
+    ):
+        try:
+            entry = await asyncio.wait_for(setup_entry(hass), timeout=5)
+            await asyncio.wait_for(history_started.wait(), timeout=5)
+            coordinator = entry.runtime_data
+            task = coordinator._history_task
+            assert hass.states.get("sensor.test_plant_solar_power").state == "1018.0"
+            month_sensor = "sensor.test_plant_generation_this_month"
+            assert hass.states.get(month_sensor).state == STATE_UNKNOWN
+
+            thinkpower_stats["stats"]["solar_power"] = "1.125"
+            coordinator._history_refresh_after = 0
+            await asyncio.wait_for(coordinator.async_refresh(), timeout=5)
+            assert coordinator._history_task is task
+            assert hass.states.get("sensor.test_plant_solar_power").state == "1125.0"
+
+            if live_failure:
+                client.async_get_stats.side_effect = SyncXConnectionError("offline")
+                await coordinator.async_refresh()
+
+            release_history.set()
+            await asyncio.wait_for(task, timeout=5)
+            assert coordinator.data.thinkpower_history.generation_this_month == 125.25
+            assert coordinator.last_update_success is not live_failure
+            assert hass.states.get(month_sensor).state == (
+                STATE_UNAVAILABLE if live_failure else "125.25"
+            )
+        finally:
+            release_history.set()
 
 
 async def test_thinkpower_backfills_solar_generation(
@@ -386,10 +442,11 @@ async def test_thinkpower_backfills_solar_generation(
         side_effect=lambda name: today.replace(tzinfo=ZoneInfo(name) if name else UTC),
     ):
         entry = await setup_entry(hass)
+        coordinator = entry.runtime_data
+        await coordinator._history_task
         assert client.async_get_generation_range.await_count == 2
         assert hass.states.get("sensor.test_plant_solar_power").state == "1018.0"
 
-        coordinator = entry.runtime_data
         assert coordinator._generation_backfill_task is None
         client.async_get_plant.return_value = plant | {"timeZone": zone.key}
         coordinator._poll_count = DETAIL_REFRESH_EVERY

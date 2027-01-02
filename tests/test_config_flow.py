@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 import pytest
-from homeassistant.config_entries import SOURCE_USER
+from homeassistant.config_entries import SOURCE_REAUTH, SOURCE_USER
 from homeassistant.const import CONF_EMAIL, CONF_PASSWORD
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
@@ -20,6 +20,8 @@ from custom_components.syncx.const import (
     CONF_SOC_SMOOTHING,
     DOMAIN,
 )
+
+from .test_init import setup_entry
 
 CREDENTIALS = {CONF_EMAIL: "user@example.com", CONF_PASSWORD: "secret"}
 
@@ -123,6 +125,32 @@ async def test_account_without_plants_is_rejected(
         result["flow_id"], CREDENTIALS
     )
     assert result["errors"] == {"base": "no_plants"}
+
+
+async def test_reauth_reloads_without_polling_the_old_client(
+    hass: HomeAssistant, mock_client
+) -> None:
+    """Only the replacement coordinator polls after reauthentication."""
+    entry = await setup_entry(hass)
+    previous = entry.runtime_data
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN,
+        context={"source": SOURCE_REAUTH, "entry_id": entry.entry_id},
+        data=entry.data,
+    )
+    assert result["step_id"] == "reauth_confirm"
+
+    with patch.object(previous, "async_request_refresh") as old_refresh:
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {CONF_PASSWORD: "new-password"}
+        )
+        await hass.async_block_till_done()
+
+    old_refresh.assert_not_awaited()
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "reauth_successful"
+    assert entry.data[CONF_PASSWORD] == "new-password"
+    assert entry.runtime_data is not previous
 
 
 async def test_options_flow_rejects_a_malformed_curve(

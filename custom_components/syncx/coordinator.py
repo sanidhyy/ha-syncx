@@ -421,6 +421,7 @@ class SyncXCoordinator(DataUpdateCoordinator[SyncXData]):
         self._thinkpower_history = ThinkPowerHistory()
         self._history_day: datetime | None = None
         self._history_refresh_after = 0.0
+        self._applied_options = entry.options
         self._estimator: SocEstimator | None = None
         self._soc_enabled = True
         self._efficiency = DEFAULT_INVERTER_EFFICIENCY
@@ -470,9 +471,12 @@ class SyncXCoordinator(DataUpdateCoordinator[SyncXData]):
 
     async def async_options_updated(self) -> None:
         """Apply new settings after the options flow saved them."""
+        if self.config_entry.options == self._applied_options:
+            return
         self.update_interval = _scan_interval(self.config_entry)
         if not self.data.is_thinkpower_grid_tie:
             self._configure_estimator()
+        self._applied_options = self.config_entry.options
         await self.async_request_refresh()
 
     def _stop_watching_battery(self) -> None:

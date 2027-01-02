@@ -150,10 +150,9 @@ Last reading, Operating mode, Energy flow, Latest alert.
 a mains failure or restoration, with the message, alert name and timestamp as
 attributes. It is the same feed the vendor app shows under notifications.
 
-Two entities stay unavailable on hardware that does not report them. On the
-reference system the service returns the literal text `"null kWh"` for lifetime
-consumption, and omits inverter frequency entirely, so **Lifetime consumption**
-reads unknown and **Inverter frequency** is disabled by default.
+Available readings vary by inverter model. **Lifetime consumption** shows as
+unknown when ConnectX omits the reading or returns `"null kWh"`. **Inverter
+frequency** is disabled by default.
 
 ## How grid power is worked out
 
@@ -186,21 +185,15 @@ into the code:
 - **Inverter efficiency**, default 0.95. Solar is measured before the inverter
   and the load after it, so the DC figure is scaled to its AC equivalent before
   the subtraction. Set it to 1.0 to apply no correction.
-- **Battery power sensor**, optional. The inverter's current sensing reads zero
-  below a few amps. On the reference system it reported no current while the
-  battery management system measured 9 A going in, which was enough to put grid
-  power on the wrong side of zero. Point this at a BMS power sensor, positive
-  while charging, and the balance uses that instead.
+- **Battery power sensor**, optional. Some inverters round low battery currents
+  down to zero, which can skew the grid power estimate. Select a BMS power sensor
+  that reports positive values while charging to include its readings in the
+  calculation.
 
-  Readings are **matched to the inverter's own timestamp** rather than taken
-  live. A battery management system reports continuously, while this service
-  refreshes every five minutes and sometimes takes twelve, so subtracting a
-  present moment battery figure from solar and load captured a quarter of an
-  hour earlier would give a confident wrong answer. Samples are buffered and the
-  one nearest the reading is used; if none is within two minutes, the inverter's
-  own figure is used instead, because being self consistent in time matters more
-  than being precise. The battery power sensor carries a `source` attribute
-  saying which was used.
+  The integration buffers BMS samples and uses the one closest to the inverter's
+  timestamp, within two minutes. If no sample qualifies, it uses the inverter's
+  reading. The battery power sensor's `source` attribute identifies the input
+  used for the current estimate.
 - **Load power factor**, default 0.8. The service itself derives its published
   load as output current times output voltage times exactly 0.8, so 0.8 keeps
   the load matching the vendor app. Raise it if you know your loads are better
@@ -308,13 +301,10 @@ the whole cycle, so the core readings survive a partial outage.
 A reading older than one hour marks the plant offline, matching the rule the
 vendor dashboard applies.
 
-The interval is adjustable under the integration's options. Measured over a full
-day the logger uploads on a firm five minute schedule, median 5.1 minutes, so a
-shorter poll does not fetch fresher data, only a shorter wait to pick up each
-sample once it lands. Polling at half the cadence, 2.5 minutes, catches every
-sample within half a cycle, which is the best latency for the fewest redundant
-calls. Re-reading a sample whose timestamp has not advanced contributes nothing
-to the energy totals, so a short interval is safe.
+You can adjust the poll interval in the integration's options. The logger
+determines how often new readings are available. Shorter polling intervals can
+pick up each upload sooner. Repeated timestamps contribute nothing to the energy
+totals.
 
 ## Troubleshooting
 

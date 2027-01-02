@@ -500,13 +500,16 @@ class SyncXCoordinator(DataUpdateCoordinator[SyncXData]):
             state = event.data.get("new_state")
             if state is None:
                 return
-            power = to_float(state.state)
-            if power is None:
+            try:
+                power = float(state.state)
+            except ValueError:
                 return
             unit = state.attributes.get(ATTR_UNIT_OF_MEASUREMENT, UnitOfPower.WATT)
             if not isinstance(unit, str) or unit not in PowerConverter.VALID_UNITS:
                 return
             watts = PowerConverter.convert(power, unit, UnitOfPower.WATT)
+            if not math.isfinite(watts):
+                return
             self._battery_history.append((state.last_updated, watts))
             cutoff = datetime.now(tz=UTC) - BATTERY_HISTORY_SPAN
             while self._battery_history and self._battery_history[0][0] < cutoff:

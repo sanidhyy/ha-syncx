@@ -482,18 +482,24 @@ async def test_load_falls_back_when_primaries_are_missing(
 
 
 @pytest.mark.parametrize(
-    ("reading", "unit"),
-    [("492", None), ("492", UnitOfPower.WATT), ("0.492", UnitOfPower.KILO_WATT)],
+    ("reading", "unit", "battery_watts", "grid_direction"),
+    [
+        ("492", None, 492.0, "import"),
+        ("492", UnitOfPower.WATT, 492.0, "import"),
+        ("0.492", UnitOfPower.KILO_WATT, 492.0, "import"),
+        ("1e-05", UnitOfPower.KILO_WATT, 0.01, "idle"),
+    ],
 )
 async def test_external_battery_sensor_is_preferred(
-    hass: HomeAssistant, mock_client, stats_payload, reading, unit
+    hass: HomeAssistant,
+    mock_client,
+    stats_payload,
+    reading,
+    unit,
+    battery_watts,
+    grid_direction,
 ) -> None:
-    """A BMS reading taken at the inverter's own moment wins over its sensing.
-
-    This is the case that matters: the inverter reported no current at all
-    while the pack was taking 492 W, which flipped grid power from import to
-    export.
-    """
+    """Use the external battery reading when it aligns with the inverter sample."""
     import time as _time
 
     from custom_components.syncx.const import CONF_BATTERY_POWER_ENTITY
@@ -525,13 +531,13 @@ async def test_external_battery_sensor_is_preferred(
     await hass.async_block_till_done()
 
     battery = hass.states.get("sensor.test_plant_battery_power")
-    assert float(battery.state) == 492.0
+    assert float(battery.state) == pytest.approx(battery_watts)
     assert battery.attributes["source"] == "bms"
-    # 500 x 0.95 - 383 - 492 = -399, so 399 W is coming in.
+    # Grid import is battery charging plus load, less AC-adjusted solar power.
     assert float(
         hass.states.get("sensor.test_plant_grid_power").state
-    ) == pytest.approx(399.0, abs=1.0)
-    assert hass.states.get("sensor.test_plant_grid_direction").state == "import"
+    ) == pytest.approx(battery_watts - 92.0, abs=0.1)
+    assert hass.states.get("sensor.test_plant_grid_direction").state == grid_direction
 
 
 async def test_stale_bms_reading_is_not_used(
@@ -577,7 +583,8 @@ async def test_stale_bms_reading_is_not_used(
 
 
 @pytest.mark.parametrize(
-    ("reading", "unit"), [("unavailable", UnitOfPower.WATT), ("5", "kWh")]
+    ("reading", "unit"),
+    [("unavailable", UnitOfPower.WATT), ("nan", UnitOfPower.WATT), ("5", "kWh")],
 )
 async def test_falls_back_when_external_sensor_unusable(
     hass: HomeAssistant, mock_client, stats_payload, reading, unit

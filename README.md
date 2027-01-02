@@ -70,9 +70,9 @@ ConnectX history adds generation for yesterday, this month and this year, plus
 the daily peak voltage, current and power for each PV string with production
 samples. It also reports the best generation day, specific yield (kWh/kWp),
 connected string count, installed PV capacity and rated inverter power.
-Calendar totals follow the
-plant timezone and may differ from the lifetime inverter counter because they
-use the days recorded by ConnectX. The historical samples supply the peak sensors.
+Calendar totals follow the plant timezone and may differ from the lifetime
+inverter counter because they use the days recorded by ConnectX. Calendar totals
+and PV peaks refresh separately from live readings.
 
 With Recorder enabled, the integration also imports daily solar generation from
 the plant's installation date, or requests the last two years when ConnectX
@@ -82,11 +82,8 @@ doesn't supply an installation date. It refreshes the series about every
 ThinkPower creates entities for the telemetry its inverter supplies. Battery,
 household load, grid import/export, and missing AC output entities from earlier
 versions are disabled in the registry, which preserves their IDs and history.
-In the Energy dashboard, select `<plant name> solar generation` for solar
-production to see the imported history. If you already selected **Lifetime
-generation** for this plant, replace it with the new source to avoid counting
-generation twice. Use **Solar power** if you also want the live power reading.
-Grid and home consumption require a separate meter at the utility connection.
+See [ThinkPower solar production](#thinkpower-solar-production) to set up the
+Energy dashboard.
 
 ## Entities
 
@@ -260,7 +257,15 @@ attributes, which is the quickest way to see why it landed where it did:
 
 ## Energy dashboard
 
-The integration provides everything the Home Assistant energy dashboard needs:
+### ThinkPower solar production
+
+Select `<plant name> solar generation` for solar production to see the imported
+history. If **Lifetime generation** is already selected for that plant, replace
+it with the backfilled source to avoid counting generation twice. Add **Solar
+power** if you also want the live power reading. Grid and home consumption
+require a separate meter at the utility connection.
+
+### Hybrid inverter sources
 
 | Energy dashboard slot | Entity |
 | --- | --- |

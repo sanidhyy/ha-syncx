@@ -6,6 +6,7 @@ import logging
 import math
 from datetime import UTC, date, datetime, time, timedelta, tzinfo
 from typing import Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from homeassistant.const import UnitOfEnergy
 from homeassistant.core import HomeAssistant
@@ -18,6 +19,16 @@ from .const import DOMAIN
 _LOGGER = logging.getLogger(__name__)
 _HOUR = timedelta(hours=1)
 _FALLBACK_LOOKBACK = timedelta(days=730)
+
+
+def plant_timezone(value: Any) -> ZoneInfo | None:
+    """Resolve the plant timezone if ConnectX supplied a valid name."""
+    if isinstance(value, str) and value:
+        try:
+            return ZoneInfo(value)
+        except (ZoneInfoNotFoundError, ValueError):
+            pass
+    return None
 
 
 def _local_date(value: Any, zone: tzinfo) -> date | None:
@@ -84,7 +95,11 @@ async def async_backfill_generation(
     midnight: datetime,
 ) -> None:
     """Refresh the plant's external solar statistic when Recorder is enabled."""
-    if "recorder" not in hass.config.components or midnight.tzinfo is None:
+    if (
+        "recorder" not in hass.config.components
+        or midnight.tzinfo is None
+        or plant_timezone(plant.get("timeZone")) is None
+    ):
         return
 
     from homeassistant.components.recorder import get_instance

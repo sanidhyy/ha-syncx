@@ -10,7 +10,6 @@ from collections import deque
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
@@ -48,7 +47,7 @@ from .const import (
     GRID_DEADBAND_W,
     STALE_AFTER,
 )
-from .generation import async_backfill_generation
+from .generation import async_backfill_generation, plant_timezone
 
 _LOGGER = logging.getLogger(__name__)
 _HISTORY_REFRESH_SECONDS = 30 * 60
@@ -211,13 +210,7 @@ def local_midnight(timezone_name: str | None) -> datetime:
     epoch the web dashboard sends. The site record carries its own timezone, so
     that is preferred over the Home Assistant one.
     """
-    tzinfo = UTC
-    if isinstance(timezone_name, str) and timezone_name:
-        try:
-            tzinfo = ZoneInfo(timezone_name)
-        except (ZoneInfoNotFoundError, ValueError):
-            tzinfo = UTC
-
+    tzinfo = plant_timezone(timezone_name) or UTC
     return datetime.now(tzinfo).replace(hour=0, minute=0, second=0, microsecond=0)
 
 
@@ -647,8 +640,17 @@ class SyncXCoordinator(DataUpdateCoordinator[SyncXData]):
             # Site, battery bank and hardware records change rarely, so they are
             # only re-read every so often rather than on every five minute poll.
             if self._poll_count % DETAIL_REFRESH_EVERY == 0 or not self._details:
+                plant = await self.client.async_get_plant(self.plant_id)
+                # Keep the last known timezone so a partial response does not
+                # move imported daily readings to different Recorder hours.
+                if plant_timezone(plant.get("timeZone")) is None:
+                    previous_zone = plant_timezone(
+                        self._details.get("plant", {}).get("timeZone")
+                    )
+                    if previous_zone is not None:
+                        plant = plant | {"timeZone": previous_zone.key}
                 self._details = {
-                    "plant": await self.client.async_get_plant(self.plant_id),
+                    "plant": plant,
                     "battery": (
                         {}
                         if data.is_thinkpower_grid_tie

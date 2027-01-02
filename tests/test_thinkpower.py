@@ -16,7 +16,11 @@ from homeassistant.helpers import entity_registry as er
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.syncx.api import SyncXConnectionError
-from custom_components.syncx.const import CONF_SCAN_INTERVAL, DOMAIN
+from custom_components.syncx.const import (
+    CONF_SCAN_INTERVAL,
+    DETAIL_REFRESH_EVERY,
+    DOMAIN,
+)
 
 from .test_init import ENTRY_DATA, setup_entry
 
@@ -337,11 +341,11 @@ async def test_thinkpower_backfills_solar_generation(
     missing_day = first_day + timedelta(days=1)
     today = first_day + timedelta(days=2)
     client = mock_client.return_value
-    client.async_get_plant.return_value = {
-        "timeZone": zone.key,
+    plant = {
         "plantName": "Test Plant",
         "installationDate": int((first_day + timedelta(hours=10)).timestamp()),
     }
+    client.async_get_plant.return_value = plant
     generations = [
         {"date": int(today.timestamp()), "generation": "2.75"},
         {"date": int(first_day.timestamp()), "generation": "6.25"},
@@ -376,9 +380,17 @@ async def test_thinkpower_backfills_solar_generation(
         ]
 
     with patch(
-        "custom_components.syncx.coordinator.local_midnight", return_value=today
+        "custom_components.syncx.coordinator.local_midnight",
+        side_effect=lambda name: today.replace(tzinfo=ZoneInfo(name) if name else UTC),
     ):
         entry = await setup_entry(hass)
+        assert client.async_get_generation_range.await_count == 2
+        assert hass.states.get("sensor.test_plant_solar_power").state == "1018.0"
+
+        coordinator = entry.runtime_data
+        client.async_get_plant.return_value = plant | {"timeZone": zone.key}
+        coordinator._poll_count = DETAIL_REFRESH_EVERY
+        await coordinator.async_refresh()
         client.async_get_generation_range.assert_any_await(
             "plant-1", int(first_day.timestamp()), int(today.timestamp())
         )
@@ -402,7 +414,15 @@ async def test_thinkpower_backfills_solar_generation(
             [6.25, 2.75]
         )
 
-        coordinator = entry.runtime_data
+        for incomplete_plant in (plant, plant | {"timeZone": "Invalid/Zone"}):
+            client.async_get_plant.return_value = incomplete_plant
+            coordinator._poll_count = DETAIL_REFRESH_EVERY
+            coordinator._history_refresh_after = 0
+            await coordinator.async_refresh()
+            assert coordinator.last_update_success
+            assert coordinator.data.plant["timeZone"] == zone.key
+            assert await read_history() == first_rows
+
         generations[:] = [{"date": int(today.timestamp()), "generation": "4.5"}]
         coordinator._history_refresh_after = 0
         await coordinator.async_refresh()
